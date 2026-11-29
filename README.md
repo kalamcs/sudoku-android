@@ -8,6 +8,16 @@ Firebase with anonymous sign-in.
 - Minimum Android 7.0 (API 24)
 - Target Android 16 (API 36)
 
+## Why one more Sudoku game, and why no monetization?
+
+I wanted to make a Sudoku game anyone could play offline, with an unlimited
+supply of puzzles. I believe games that can run entirely on a device should
+give players that freedom.
+
+AI tools made it easier for me to build the app. The main investment was the
+time it took to make it, and the game runs without ongoing server costs for
+gameplay. That’s why I made it free and ad-free, with every puzzle included.
+
 ## How to play
 
 Fill the board so that each row, column, and 3×3 box contains the digits 1
