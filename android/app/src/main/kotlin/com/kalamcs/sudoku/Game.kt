@@ -113,6 +113,11 @@ internal class Game(
         return if (digit != 0 && values[cell] == 0 && notes[cell] and Sudoku.bit(digit) != 0) digit else 0
     }
 
+    fun conflictingNotes(cell: Int): Int {
+        val marks = notes[cell]
+        return if (marks == 0 || values[cell] != 0) 0 else marks and Sudoku.candidates(values, cell).inv()
+    }
+
     fun enter(digit: Int): Boolean {
         if (digit !in 1..9 || !canEnter(digit)) return false
         val cell = selected

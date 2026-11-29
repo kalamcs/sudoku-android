@@ -123,8 +123,12 @@ internal class BoardView(
                 value != 0 -> "$value"
                 notes != 0 -> {
                     val matching = board?.matchingNote(id) ?: 0
-                    val list = "notes ${Sudoku.digitsIn(notes).joinToString()}"
-                    if (matching == 0) list else "$list, highlighted $matching"
+                    val conflicts = board?.conflictingNotes(id) ?: 0
+                    buildString {
+                        append("notes ${Sudoku.digitsIn(notes).joinToString()}")
+                        if (conflicts != 0) append(", conflicting notes ${Sudoku.digitsIn(conflicts).joinToString()}")
+                        if (matching != 0) append(", highlighted $matching")
+                    }
                 }
                 else -> "empty"
             }
@@ -377,6 +381,7 @@ internal class BoardView(
                 numeral(canvas, value, x + step / 2, y + step / 2, step * .58f, if (isGiven) bold else regular)
             } else if (notes[cell] != 0) {
                 val matchingNote = active?.matchingNote(cell) ?: 0
+                val conflictingNotes = active?.conflictingNotes(cell) ?: 0
                 val noteColor = when {
                     crossed -> palette.error
                     selected || focus -> palette.ink
@@ -387,13 +392,18 @@ internal class BoardView(
                     val noteX = x + ((digit - 1) % 3 + .5f) * step / 3
                     val noteY = y + ((digit - 1) / 3 + .5f) * step / 3
                     val marked = digit == matchingNote
+                    val invalid = conflictingNotes and Sudoku.bit(digit) != 0
                     if (marked) {
-                        paint.color = palette.noteMarker
+                        paint.color = if (invalid) palette.errorSurface else palette.noteMarker
                         val half = step * .157f
                         val radius = step * .063f
                         canvas.drawRoundRect(noteX - half, noteY - half, noteX + half, noteY + half, radius, radius, paint)
                     }
-                    paint.color = if (marked) palette.ink else noteColor
+                    paint.color = when {
+                        invalid -> palette.error
+                        marked -> palette.ink
+                        else -> noteColor
+                    }
                     numeral(canvas, digit, noteX, noteY, step * .26f, if (selected || focus || marked) bold else regular)
                 }
             }
