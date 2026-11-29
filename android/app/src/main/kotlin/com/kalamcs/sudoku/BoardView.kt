@@ -10,6 +10,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -28,11 +29,11 @@ internal class BoardViewport {
     var top = 0f
         private set
 
-    fun zoom(factor: Float, focusX: Float, focusY: Float, size: Float) {
+    fun pinch(factor: Float, previousX: Float, previousY: Float, x: Float, y: Float, size: Float) {
         val next = (scale * factor).coerceIn(1f, 3f)
         val ratio = next / scale
-        left = focusX - (focusX - left) * ratio
-        top = focusY - (focusY - top) * ratio
+        left = x - (previousX - left) * ratio
+        top = y - (previousY - top) * ratio
         scale = next
         constrain(size)
     }
@@ -107,9 +108,7 @@ internal class BoardView(
         override fun getVirtualViewAt(x: Float, y: Float) = if (hidden) INVALID_ID else viewport.cellAt(x, y, size) ?: INVALID_ID
 
         override fun getVisibleVirtualViews(ids: MutableList<Int>) {
-            if (hidden || game == null) return
-            val side = size.toInt()
-            for (cell in 0..80) if (cellBounds(cell).intersects(0, 0, side, side)) ids.add(cell)
+            for (cell in 0 until Sudoku.COUNT) if (isVisibleCell(cell)) ids.add(cell)
         }
 
         override fun onPopulateNodeForVirtualView(id: Int, node: AccessibilityNodeInfoCompat) {
@@ -141,9 +140,13 @@ internal class BoardView(
         }
 
         override fun onPerformActionForVirtualView(id: Int, action: Int, arguments: Bundle?): Boolean {
-            if (hidden || action != AccessibilityNodeInfo.ACTION_CLICK) return false
+            if (action != AccessibilityNodeInfo.ACTION_CLICK || !isVisibleCell(id)) return false
             onCell.invoke(id)
             return true
+        }
+
+        override fun onVirtualViewKeyboardFocusChanged(virtualViewId: Int, hasFocus: Boolean) {
+            invalidate()
         }
     } else null
 
@@ -156,7 +159,7 @@ internal class BoardView(
         this.game = game
         this.hidden = hidden
         invalidate()
-        accessibility?.invalidateRoot()
+        updateVirtualCells()
     }
 
     fun render(diagram: Diagram, description: String) {
@@ -174,7 +177,16 @@ internal class BoardView(
     private fun viewportChanged() {
         onZoomChanged?.invoke(viewport.scale > 1f)
         invalidate()
-        accessibility?.invalidateRoot()
+        updateVirtualCells()
+    }
+
+    private fun updateVirtualCells() {
+        val helper = accessibility ?: return
+        val focused = helper.keyboardFocusedVirtualViewId
+        if (focused != ExploreByTouchHelper.INVALID_ID && !isVisibleCell(focused)) {
+            helper.clearKeyboardFocusForVirtualView(focused)
+        }
+        helper.invalidateRoot()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -194,6 +206,14 @@ internal class BoardView(
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean =
         accessibility?.dispatchHoverEvent(event) == true || super.dispatchHoverEvent(event)
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        (!hidden && accessibility?.dispatchKeyEvent(event) == true) || super.dispatchKeyEvent(event)
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        accessibility?.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
 
     override fun performClick(): Boolean {
         super.performClick()
@@ -275,8 +295,7 @@ internal class BoardView(
         val y = (y1 + y2) / 2
         val span = hypot(x2 - x1, y2 - y1).coerceAtLeast(1f)
         if (!rebase && scaleSpan > 0) {
-            viewport.pan(x - scaleFocusX, y - scaleFocusY, size)
-            viewport.zoom(span / scaleSpan, x, y, size)
+            viewport.pinch(span / scaleSpan, scaleFocusX, scaleFocusY, x, y, size)
             viewportChanged()
         }
         scaleFocusX = x
@@ -289,6 +308,12 @@ internal class BoardView(
         val x = viewport.left + (cell % 9) * step
         val y = viewport.top + (cell / 9) * step
         return Rect(x.roundToInt(), y.roundToInt(), (x + step).roundToInt(), (y + step).roundToInt())
+    }
+
+    private fun isVisibleCell(cell: Int): Boolean {
+        val side = size.toInt()
+        return !hidden && game != null && cell in 0 until Sudoku.COUNT &&
+            cellBounds(cell).intersects(0, 0, side, side)
     }
 
     fun reveal(cell: Int) {
@@ -318,6 +343,7 @@ internal class BoardView(
         val step = size / 9
         val selection = active?.selected ?: -1
         val match = active?.matchingDigit ?: 0
+        val keyboardFocus = accessibility?.keyboardFocusedVirtualViewId
         for (cell in values.indices) {
             val x = (cell % 9) * step
             val y = (cell / 9) * step
@@ -345,7 +371,6 @@ internal class BoardView(
                 val isGiven = active == null || active.puzzle.givens[cell] != 0
                 paint.color = when {
                     incorrect || conflicting -> palette.error
-                    matching -> palette.accentInk
                     isGiven -> palette.givenDigit
                     else -> palette.enteredDigit
                 }
@@ -379,6 +404,14 @@ internal class BoardView(
                 val inset = step * .045f
                 val radius = if (selected) step * .12f else 0f
                 canvas.drawRoundRect(x + inset, y + inset, x + step - inset, y + step - inset, radius, radius, paint)
+                paint.style = Paint.Style.FILL
+            }
+            if (cell == keyboardFocus) {
+                paint.color = palette.ink
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = step * .04f
+                val inset = step * .12f
+                canvas.drawRect(x + inset, y + inset, x + step - inset, y + step - inset, paint)
                 paint.style = Paint.Style.FILL
             }
         }

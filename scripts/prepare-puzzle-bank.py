@@ -13,6 +13,7 @@ from pathlib import Path
 import random
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 
 from puzzle_equivalence import DistinctTemplates
 
@@ -159,6 +160,8 @@ def prepared_rows(path):
             if line.startswith("#"):
                 continue
             tier, template_id, score, givens, solution = line.rstrip("\n").split("\t")
+            if not re.fullmatch(r"[0-9]{81}", givens) or not re.fullmatch(r"[1-9]{81}", solution):
+                raise ValueError(f"Invalid prepared board in {path}")
             yield tier, template_id, RatedBoard(givens, int(score), solution)
 
 
@@ -191,10 +194,13 @@ def rate_expansion(jar, tier, minimum, maximum, count, candidates):
 
 
 def write_rows(path, rows):
-    with path.open("w", encoding="ascii", newline="\n") as stream:
-        stream.write("# level\ttemplate ID\tSE rating in tenths\tgivens\tsolution\n")
-        for tier, template_id, row in rows:
-            stream.write(f"{tier}\t{template_id}\t{row.score}\t{row.givens}\t{row.solution}\n")
+    with TemporaryDirectory(dir=path.parent, prefix=".tsv-") as directory:
+        staged = Path(directory) / path.name
+        with staged.open("w", encoding="ascii", newline="\n") as stream:
+            stream.write("# level\ttemplate ID\tSE rating in tenths\tgivens\tsolution\n")
+            for tier, template_id, row in rows:
+                stream.write(f"{tier}\t{template_id}\t{row.score}\t{row.givens}\t{row.solution}\n")
+        staged.replace(path)
 
 
 def expansion_bracket(jar, tier, minimum, maximum, count, candidates, checkpoints):
@@ -203,8 +209,11 @@ def expansion_bracket(jar, tier, minimum, maximum, count, candidates, checkpoint
         digest = hashlib.sha256(repr((RATER_SHA256, CLASSIC_TECHNIQUES, tier, minimum,
                                       maximum, count, candidates)).encode("ascii")).hexdigest()
         cache = checkpoints / f"{tier}-{minimum}-{digest}.tsv"
-        if cache.exists():
+        try:
             cached = list(prepared_rows(cache))
+        except (FileNotFoundError, ValueError):
+            pass
+        else:
             if len(cached) == count * BOARDS_PER_TEMPLATE:
                 return cached
     records = list(rate_expansion(jar, tier, minimum, maximum, count, candidates))
