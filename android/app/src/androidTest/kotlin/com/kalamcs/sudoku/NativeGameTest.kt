@@ -38,13 +38,16 @@ import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.Visibility
 import androidx.test.espresso.matcher.ViewMatchers.hasErrorText
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
+import androidx.test.espresso.matcher.ViewMatchers.isClickable
 import androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.isEnabled
 import androidx.test.espresso.matcher.ViewMatchers.isSelected
 import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
+import androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility
 import androidx.test.espresso.matcher.ViewMatchers.withHint
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
@@ -159,22 +162,53 @@ class NativeGameTest {
         installFixture()
         ActivityScenario.launch(SudokuActivity::class.java).use { scenario ->
             onView(withText("Continue Puzzle")).perform(click())
+            assertCellDescription(1, "Row 1, column 2, empty", selected = true)
             onView(withText("Hint")).perform(scrollTo(), click())
             waitForCandidateHint()
             onView(withText("Row 5, column 4 · 2")).check(matches(isDisplayed()))
+            val preview = onView(isAssignableFrom(BoardView::class.java)).inRoot(isDialog())
+            preview.check(matches(allOf(withEffectiveVisibility(Visibility.VISIBLE), not(isClickable()))))
+            onView(withText("Hide board preview")).perform(scrollTo(), click())
+            preview.check(matches(withEffectiveVisibility(Visibility.GONE)))
             onView(withText("Show board preview")).perform(scrollTo(), click())
-            onView(withText("Hide board preview")).check(matches(isDisplayed()))
             onView(allOf(withText("Locked candidates"), isAssignableFrom(AppCompatButton::class.java)))
                 .perform(scrollTo(), click())
             onView(withText("Worked example")).check(matches(isDisplayed()))
             scenario.recreate()
             onView(withText("Worked example")).check(matches(isDisplayed()))
             pressBack()
-            waitForCandidateHint()
-            onView(withText("Show first cell")).check(matches(isDisplayed()))
+            onView(withText("Candidates to cross off")).inRoot(isDialog()).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("Hide board preview")).perform(scrollTo()).check(matches(isDisplayed()))
-            onView(withText("Show first cell")).perform(click())
+            onView(withText("Close")).inRoot(isDialog()).perform(click())
+            assertCellDescription(1, "Row 1, column 2, empty", selected = true)
             assertCellDescription(39, "Row 5, column 4, empty")
+            onView(withText("Hint")).perform(scrollTo(), click())
+            onView(withText("Show first cell")).inRoot(isDialog()).perform(click())
+            assertCellDescription(39, "Row 5, column 4, empty", selected = true)
+            onView(withText("Undo")).check(matches(not(isEnabled())))
+        }
+    }
+
+    @Test fun placementHintPreviewsTheDigitWithoutEnteringIt() {
+        val solution = checkNotNull(Sudoku.solve(checkNotNull(Sudoku.decode(Guide.PROOF_BOARD))))
+        val givens = solution.copyOf().apply { this[0] = 0 }
+        GameStore(InstrumentationRegistry.getInstrumentation().targetContext).save(
+            Game(Puzzle(Difficulty.EASY, givens, solution), elapsedMs = 11_000, selected = 1), SystemClock.elapsedRealtime(),
+        )
+
+        ActivityScenario.launch(SudokuActivity::class.java).use {
+            onView(withText("Continue Puzzle")).perform(click())
+            assertCellDescription(1, "Row 1, column 2, given ${solution[1]}", selected = true)
+            onView(withText("Hint")).perform(scrollTo(), click())
+            onView(withText("Put ${solution[0]} in row 1, column 1.")).inRoot(isDialog()).check(matches(isDisplayed()))
+            onView(withContentDescription("Placement preview. The highlighted cell shows ${solution[0]} in row 1, column 1."))
+                .inRoot(isDialog()).check(matches(allOf(withEffectiveVisibility(Visibility.VISIBLE), not(isClickable()))))
+            onView(withText("Close")).inRoot(isDialog()).perform(click())
+            assertCellDescription(0, "Row 1, column 1, empty")
+            assertCellDescription(1, "Row 1, column 2, given ${solution[1]}", selected = true)
+            onView(withText("Hint")).perform(scrollTo(), click())
+            onView(withText("Show cell")).inRoot(isDialog()).perform(click())
+            assertCellDescription(0, "Row 1, column 1, empty", selected = true)
             onView(withText("Undo")).check(matches(not(isEnabled())))
         }
     }
@@ -618,11 +652,13 @@ class NativeGameTest {
         return time
     }
 
-    private fun assertCellDescription(cell: Int, description: String) {
+    private fun assertCellDescription(cell: Int, description: String, selected: Boolean? = null) {
         onView(isAssignableFrom(BoardView::class.java)).check { view, error ->
             if (error != null) throw error
             val provider = checkNotNull(view.accessibilityNodeProvider)
-            assertEquals(description, provider.createAccessibilityNodeInfo(cell)?.contentDescription?.toString())
+            val node = checkNotNull(provider.createAccessibilityNodeInfo(cell))
+            assertEquals(description, node.contentDescription?.toString())
+            if (selected != null) assertEquals(selected, node.isSelected)
         }
     }
 

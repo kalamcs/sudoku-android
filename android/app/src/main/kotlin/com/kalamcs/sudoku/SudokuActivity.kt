@@ -94,7 +94,7 @@ class SudokuActivity : AppCompatActivity() {
         val notes: IntArray,
     )
 
-    private data class HintDialogPosition(val scrollY: Int = 0, val previewOpen: Boolean = false)
+    private data class HintDialogPosition(val scrollY: Int = 0, val previewOpen: Boolean = true)
 
     private data class GameControls(
         val time: TextView,
@@ -1072,7 +1072,7 @@ class SudokuActivity : AppCompatActivity() {
             ui.add(summary, ui.heading("Put ${hint.digit} in ${Sudoku.name(hint.cell)}.", 17))
         }
         ui.add(panel, summary)
-        val preview = if (removing) addHintPreview(panel, hint, values, position.previewOpen) else null
+        val preview = addHintPreview(panel, hint, values, position.previewOpen)
         ui.add(panel, ui.heading("Why this works", 17), 15)
         val reason = hint.steps.singleOrNull()
         if (!removing && reason != null && reason.details == null) ui.add(panel, ui.text(reason.text, 15), 6)
@@ -1082,7 +1082,7 @@ class SudokuActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply { addView(panel) }
         for (technique in techniques) {
             ui.add(panel, ui.button(technique.title) {
-                openGuide(technique, HintDialogPosition(scroll.scrollY, preview?.visibility == View.VISIBLE))
+                openGuide(technique, HintDialogPosition(scroll.scrollY, preview.visibility == View.VISIBLE))
             }, 5)
         }
         if (position.scrollY > 0) scroll.doOnLayout { it.scrollTo(0, position.scrollY) }
@@ -1099,13 +1099,19 @@ class SudokuActivity : AppCompatActivity() {
     }
 
     private fun addHintPreview(panel: LinearLayout, hint: Hint, values: IntArray, previewOpen: Boolean): View {
-        val removals = hint.removals.groupBy { it.cell }
-        val notes = IntArray(Sudoku.COUNT)
-        for ((cell, candidates) in hint.focus) notes[cell] = candidates
-        for ((cell, entries) in removals) notes[cell] = entries.fold(0) { mask, entry -> mask or Sudoku.bit(entry.digit) }
         val preview = BoardView(this, ui.palette).apply {
-            render(Diagram(values, notes, focus = hint.focus.keys, crossed = removals.keys),
-                "Candidate elimination. The shaded cells show the pattern. The marked notes are the candidates to cross off.")
+            if (hint.removals.isEmpty()) {
+                val previewValues = values.copyOf().apply { this[hint.cell] = hint.digit }
+                render(Diagram(previewValues, focus = setOf(hint.cell)),
+                    "Placement preview. The highlighted cell shows ${hint.digit} in ${Sudoku.name(hint.cell)}.")
+            } else {
+                val removals = hint.removals.groupBy { it.cell }
+                val notes = IntArray(Sudoku.COUNT)
+                for ((cell, candidates) in hint.focus) notes[cell] = candidates
+                for ((cell, entries) in removals) notes[cell] = entries.fold(0) { mask, entry -> mask or Sudoku.bit(entry.digit) }
+                render(Diagram(values, notes, focus = hint.focus.keys, crossed = removals.keys),
+                    "Candidate elimination. The shaded cells show the pattern. The marked notes are the candidates to cross off.")
+            }
             visibility = if (previewOpen) View.VISIBLE else View.GONE
         }
         lateinit var toggle: AppCompatButton
