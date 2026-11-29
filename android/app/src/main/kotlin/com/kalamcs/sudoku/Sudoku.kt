@@ -31,10 +31,21 @@ internal enum class Technique(val title: String) {
 
 internal data class Puzzle(val difficulty: Difficulty, val givens: IntArray, val solution: IntArray)
 
+internal data class HintRegion(val cells: Set<Int>, val label: String)
+
+internal data class HintProofGrid(
+    val values: IntArray,
+    val assumptions: Set<Int>,
+    val placements: Set<Int>,
+    val contradiction: Set<Int> = emptySet(),
+)
+
 internal data class HintStep(
     val text: String,
     val technique: Technique? = null,
     val heading: String? = null,
+    val proofGrid: HintProofGrid? = null,
+    val isProofBranch: Boolean = false,
     val details: ((HintBudget) -> List<HintStep>)? = null,
 )
 
@@ -48,6 +59,7 @@ internal data class Hint(
     val removals: List<CandidateRemoval> = emptyList(),
     val focus: Map<Int, Int> = emptyMap(),
     val heading: String = technique.title,
+    val region: HintRegion? = null,
 )
 
 internal class HintTimedOut : RuntimeException()
@@ -72,6 +84,7 @@ internal object Sudoku {
     private enum class UnitKind(val label: String) { ROW("row"), COLUMN("column"), BOX("box") }
     private data class SudokuUnit(val kind: UnitKind, val index: Int, val cells: List<Int>) {
         val name get() = "${kind.label} ${index + 1}"
+        val region = HintRegion(cells.toSet(), name)
     }
 
     private val units = UnitKind.entries.flatMap { kind ->
@@ -228,10 +241,16 @@ internal object Sudoku {
     private data class Move(val cell: Int, val digit: Int, val unit: SudokuUnit? = null) {
         val technique get() = if (unit == null) Technique.NAKED_SINGLE else Technique.HIDDEN_SINGLE
     }
+
+    private fun Move.hintRegion(): HintRegion = unit?.region ?: cellUnits[cell].let { scope ->
+        HintRegion(scope.flatMap(SudokuUnit::cells).toSet(), join(scope.map(SudokuUnit::name)))
+    }
+
     internal data class Elimination(
         val cells: List<Int>, val mask: Int, val needs: List<Int>,
         val reason: HintStep, val focus: List<Int>, val removed: MutableList<Int> = mutableListOf(),
         val focusNotes: Map<Int, Int> = emptyMap(),
+        val region: HintRegion? = null,
     )
     private data class Analysis(val move: Move?, val candidates: IntArray, val eliminations: List<Elimination>)
 
@@ -259,7 +278,8 @@ internal object Sudoku {
                 val reason = "In ${unit.name}, ${digit} can only go in ${places.joinToString(" or ") { placeIn(unit, it) }}. " +
                     "Those cells share ${other.name}. Cross off ${digit} elsewhere in ${other.name}, outside ${unit.name}."
                 return Elimination(affected, bit(digit), unit.cells.filter { it !in other.cells }.map { it * 10 + digit },
-                    HintStep(reason, Technique.LOCKED_CANDIDATES), places)
+                    HintStep(reason, Technique.LOCKED_CANDIDATES), places,
+                    region = HintRegion(unit.region.cells + other.region.cells, "${unit.name} and ${other.name}"))
             }
         }
         return null
@@ -275,7 +295,7 @@ internal object Sudoku {
                 val needs = cells.flatMap { cell -> digitsIn(ALL and mask.inv()).map { cell * 10 + it } }
                 val reason = "The cells at ${name(cells[0])} and ${name(cells[1])} must take " +
                     "${join(digitsIn(mask))} in some order. Cross off both digits elsewhere in ${unit.name}."
-                return Elimination(affected, mask, needs, HintStep(reason, Technique.NAKED_PAIR), cells)
+                return Elimination(affected, mask, needs, HintStep(reason, Technique.NAKED_PAIR), cells, region = unit.region)
             }
         }
         return null
@@ -309,7 +329,8 @@ internal object Sudoku {
                 val needs = cells.flatMap { cell -> digitsIn(ALL and mask.inv()).map { cell * 10 + it } }
                 val reason = "At ${join(cells.map(::name))}, the only candidates across these cells are ${join(digitsIn(mask))}. " +
                     "These cells need one of each, so cross off those candidates from the other cells in ${unit.name}."
-                Elimination(affected, mask, needs, HintStep(reason, Technique.NAKED_PAIR, heading), cells.toList())
+                Elimination(affected, mask, needs, HintStep(reason, Technique.NAKED_PAIR, heading), cells.toList(),
+                    region = unit.region)
             }
             if (step != null) return step
         }
@@ -335,7 +356,8 @@ internal object Sudoku {
                 val needs = unit.cells.filter { it !in focus }.flatMap { cell -> chosen.map { cell * 10 + it } }
                 val reason = "In ${unit.name}, ${join(chosen)} can go only in ${join(focus.map(::name))}. " +
                     "Keep those ${if (size == 2) "two digits" else "digits"} in these cells and cross off their other candidates."
-                Elimination(affected, remove, needs, HintStep(reason, Technique.HIDDEN_PAIR, heading), focus)
+                Elimination(affected, remove, needs, HintStep(reason, Technique.HIDDEN_PAIR, heading), focus,
+                    region = unit.region)
             }
             if (step != null) return step
         }
@@ -366,7 +388,12 @@ internal object Sudoku {
                     val reason = "In $baseNames, the only spots for $digit lie in $crossNames. " +
                         "Each ${kind.label} needs its own $digit, using up all of those crossing lines. " +
                         "Cross off $digit in $crossNames outside $baseNames."
-                    Elimination(affected, bit(digit), needs, HintStep(reason, technique), focus)
+                    val region = units.filter { unit ->
+                        if (unit.kind == kind) unit.index in chosen
+                        else unit.kind == crossKind && unit.index in crossing
+                    }
+                    Elimination(affected, bit(digit), needs, HintStep(reason, technique), focus,
+                        region = HintRegion(region.flatMap(SudokuUnit::cells).toSet(), "$baseNames and $crossNames"))
                 }
                 if (step != null) return step
             }
@@ -500,7 +527,8 @@ internal object Sudoku {
     private fun mostConstrained(candidates: IntArray) =
         indexes.filter { candidates[it] != 0 }.minByOrNull { Integer.bitCount(candidates[it]) }
 
-    private data class Trial(val moves: List<Move>, val candidates: IntArray, val deadEnd: HintStep? = null)
+    private data class DeadEnd(val step: HintStep, val cells: Set<Int>)
+    private data class Trial(val moves: List<Move>, val candidates: IntArray, val deadEnd: DeadEnd? = null)
 
     private fun trial(board: IntArray): Trial {
         val candidates = candidateBoard(board)
@@ -508,8 +536,10 @@ internal object Sudoku {
         for (cell in indexes) {
             if (board[cell] != 0) continue
             val mask = candidates[cell]
-            if (mask == 0) return Trial(emptyList(), candidates,
-                HintStep("No digit can go in ${name(cell)}.") { nakedEvidence(board, cell, 0).first })
+            if (mask == 0) {
+                val step = HintStep("No digit can go in ${name(cell)}.") { nakedEvidence(board, cell, 0).first }
+                return Trial(emptyList(), candidates, DeadEnd(step, setOf(cell)))
+            }
             if (Integer.bitCount(mask) == 1) {
                 val digit = Integer.numberOfTrailingZeros(mask)
                 moves[cell * 10 + digit] = Move(cell, digit)
@@ -520,10 +550,12 @@ internal object Sudoku {
             for (digit in digits) {
                 if (used and bit(digit) != 0) continue
                 val places = places(unit, digit, candidates)
-                if (places.isEmpty()) return Trial(emptyList(), candidates,
-                    HintStep("There is nowhere to put ${digit} in ${unit.name}.") {
+                if (places.isEmpty()) {
+                    val step = HintStep("There is nowhere to put ${digit} in ${unit.name}.") {
                         hiddenEvidence(board, -1, digit, unit).first
-                    })
+                    }
+                    return Trial(emptyList(), candidates, DeadEnd(step, unit.region.cells))
+                }
                 if (places.size == 1) {
                     val cell = places.first()
                     moves.putIfAbsent(cell * 10 + digit, Move(cell, digit, unit))
@@ -541,7 +573,19 @@ internal object Sudoku {
 
     private data class Path(val board: IntArray, val steps: List<HintStep>)
 
-    private fun shortProof(board: IntArray, budget: HintBudget): List<HintStep>? {
+    private data class ProofTrail(val original: IntArray, val assumptions: Set<Int> = emptySet()) {
+        fun assuming(cell: Int) = copy(assumptions = assumptions + cell)
+
+        fun grid(board: IntArray, contradiction: Set<Int> = emptySet()): HintProofGrid {
+            val placements = indexes.filter { original[it] == 0 && board[it] != 0 && it !in assumptions }.toSet()
+            return HintProofGrid(board.copyOf(), assumptions, placements, contradiction)
+        }
+
+        fun deadEnd(board: IntArray, deadEnd: DeadEnd) =
+            deadEnd.step.copy(proofGrid = grid(board, deadEnd.cells))
+    }
+
+    private fun shortProof(board: IntArray, budget: HintBudget, trail: ProofTrail): List<HintStep>? {
         val pending = mutableListOf(Path(board, emptyList()))
         val seen = hashSetOf(board.joinToString(""))
         var index = 0
@@ -549,7 +593,7 @@ internal object Sudoku {
             budget.check()
             val (work, steps) = pending[index++]
             val trial = trial(work)
-            trial.deadEnd?.let { return steps + it }
+            trial.deadEnd?.let { return steps + trail.deadEnd(work, it) }
             for (move in trial.moves) {
                 if (pending.size >= SHORT_PROOF_LIMIT) break
                 val next = work.copyOf()
@@ -560,12 +604,16 @@ internal object Sudoku {
         return null
     }
 
-    private fun branch(board: IntArray, cell: Int, digit: Int) = HintStep("What if ${name(cell)} is ${digit}?") { budget ->
-        contradiction(board.copyOf().apply { this[cell] = digit }, budget)
+    private fun branch(board: IntArray, cell: Int, digit: Int, trail: ProofTrail): HintStep {
+        val next = board.copyOf().apply { this[cell] = digit }
+        val nextTrail = trail.assuming(cell)
+        return HintStep("What if ${name(cell)} is ${digit}?", proofGrid = nextTrail.grid(next), isProofBranch = true) { budget ->
+            contradiction(next, budget, nextTrail)
+        }
     }
 
-    private fun contradiction(board: IntArray, budget: HintBudget): List<HintStep> {
-        shortProof(board, budget)?.let { return it }
+    private fun contradiction(board: IntArray, budget: HintBudget, trail: ProofTrail): List<HintStep> {
+        shortProof(board, budget, trail)?.let { return it }
         var work = board
         val steps = mutableListOf<HintStep>()
         var trial = trial(work)
@@ -577,12 +625,12 @@ internal object Sudoku {
             trial = trial(work)
         }
         val visible = if (steps.size > 4) listOf(HintStep("Follow ${steps.size} forced moves") { steps }) else steps
-        trial.deadEnd?.let { return visible + it }
+        trial.deadEnd?.let { return visible + trail.deadEnd(work, it) }
         // A branch is entered only after the original assumption was proved impossible.
         val cell = checkNotNull(mostConstrained(trial.candidates))
         val digits = digitsIn(trial.candidates[cell])
         return visible + HintStep("The only candidates in ${name(cell)} are ${join(digits)}. Open each choice to see why it fails.") +
-            digits.map { branch(work, cell, it) }
+            digits.map { branch(work, cell, it, trail) }
     }
 
     fun hint(
@@ -613,12 +661,13 @@ internal object Sudoku {
                     analysis.eliminations.isNotEmpty() -> "Only ${move.digit} remains in this cell after the candidate eliminations."
                     else -> "The row, column, and box rule out every digit except ${move.digit}."
                 }
-                return Hint(direct.cell, direct.digit, direct.technique, listOf(HintStep(reason)))
+                return Hint(direct.cell, direct.digit, direct.technique, listOf(HintStep(reason)), region = direct.hintRegion())
             }
             val (steps, needs) = evidence(board, move)
             val conclusion = if (move.unit == null) "${move.digit} is the only digit that fits in this cell."
             else "This is the only cell in ${move.unit.name} where ${move.digit} can go."
-            return Hint(move.cell, move.digit, move.technique, steps + relevant(analysis.eliminations, needs) + HintStep(conclusion))
+            return Hint(move.cell, move.digit, move.technique, steps + relevant(analysis.eliminations, needs) + HintStep(conclusion),
+                region = move.hintRegion())
         }
         for ((index, step) in analysis.eliminations.withIndex()) {
             val removals = step.removed.filter {
@@ -630,7 +679,7 @@ internal object Sudoku {
             val reasoning = if (completeNotes != null) listOf(step.reason)
                 else relevant(analysis.eliminations.take(index), step.needs.toMutableSet()) + step.reason
             return Hint(first.cell, first.digit, technique, reasoning, removals, step.focusNotes,
-                step.reason.heading ?: technique.title)
+                step.reason.heading ?: technique.title, step.region)
         }
         val cell = mostConstrained(analysis.candidates) ?: return null
         val options = digitsIn(candidates(board, cell))
@@ -639,11 +688,14 @@ internal object Sudoku {
         }
         val digit = possible.singleOrNull() ?: return null
         val introduction = HintStep("The row, column, and box leave ${join(options)} as candidates here.")
+        val trail = ProofTrail(board.copyOf())
         val trials = if (rejected.size == 1) {
             val assumed = rejected.first()
-            listOf(HintStep("Suppose ${assumed} goes in ${name(cell)}.")) +
-                contradiction(board.copyOf().apply { this[cell] = assumed }, budget)
-        } else rejected.map { branch(board, cell, it) }
+            val next = board.copyOf().apply { this[cell] = assumed }
+            val nextTrail = trail.assuming(cell)
+            listOf(HintStep("Suppose ${assumed} goes in ${name(cell)}.", proofGrid = nextTrail.grid(next))) +
+                contradiction(next, budget, nextTrail)
+        } else rejected.map { branch(board, cell, it, trail) }
         return Hint(cell, digit, Technique.CONTRADICTION, listOf(introduction) + trials +
             HintStep("Only ${digit} remains for this cell."))
     }

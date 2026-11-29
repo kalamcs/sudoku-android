@@ -59,6 +59,7 @@ import org.hamcrest.Matcher
 import org.hamcrest.Matchers.allOf
 import org.hamcrest.Matchers.anyOf
 import org.hamcrest.Matchers.not
+import org.hamcrest.Matchers.startsWith
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -168,9 +169,8 @@ class NativeGameTest {
             onView(withText("Row 5, column 4 · 2")).check(matches(isDisplayed()))
             val preview = onView(isAssignableFrom(BoardView::class.java)).inRoot(isDialog())
             preview.check(matches(allOf(withEffectiveVisibility(Visibility.VISIBLE), not(isClickable()))))
-            onView(withText("Hide board preview")).perform(scrollTo(), click())
-            preview.check(matches(withEffectiveVisibility(Visibility.GONE)))
-            onView(withText("Show board preview")).perform(scrollTo(), click())
+            onView(withText("Hide board preview")).inRoot(isDialog()).check(doesNotExist())
+            onView(withText("Show board preview")).inRoot(isDialog()).check(doesNotExist())
             onView(allOf(withText("Locked candidates"), isAssignableFrom(AppCompatButton::class.java)))
                 .perform(scrollTo(), click())
             onView(withText("Worked example")).check(matches(isDisplayed()))
@@ -178,7 +178,7 @@ class NativeGameTest {
             onView(withText("Worked example")).check(matches(isDisplayed()))
             pressBack()
             onView(withText("Candidates to cross off")).inRoot(isDialog()).perform(scrollTo()).check(matches(isDisplayed()))
-            onView(withText("Hide board preview")).perform(scrollTo()).check(matches(isDisplayed()))
+            preview.check(matches(withEffectiveVisibility(Visibility.VISIBLE)))
             onView(withText("Close")).inRoot(isDialog()).perform(click())
             assertCellDescription(1, "Row 1, column 2, empty", selected = true)
             assertCellDescription(39, "Row 5, column 4, empty")
@@ -190,26 +190,62 @@ class NativeGameTest {
     }
 
     @Test fun placementHintPreviewsTheDigitWithoutEnteringIt() {
-        val solution = checkNotNull(Sudoku.solve(checkNotNull(Sudoku.decode(Guide.PROOF_BOARD))))
-        val givens = solution.copyOf().apply { this[0] = 0 }
+        val givens = checkNotNull(Sudoku.decode("005806000000100000800007105790041502000000000030270400640700001002000060009000820"))
+        val solution = checkNotNull(Sudoku.solve(givens))
         GameStore(InstrumentationRegistry.getInstrumentation().targetContext).save(
-            Game(Puzzle(Difficulty.EASY, givens, solution), elapsedMs = 11_000, selected = 1), SystemClock.elapsedRealtime(),
+            Game(Puzzle(Difficulty.EASY, givens, solution), elapsedMs = 11_000), SystemClock.elapsedRealtime(),
         )
 
         ActivityScenario.launch(SudokuActivity::class.java).use {
             onView(withText("Continue Puzzle")).perform(click())
-            assertCellDescription(1, "Row 1, column 2, given ${solution[1]}", selected = true)
+            assertCellDescription(0, "Row 1, column 1, empty", selected = true)
             onView(withText("Hint")).perform(scrollTo(), click())
-            onView(withText("Put ${solution[0]} in row 1, column 1.")).inRoot(isDialog()).check(matches(isDisplayed()))
-            onView(withContentDescription("Placement preview. The highlighted cell shows ${solution[0]} in row 1, column 1."))
+            onView(withText("Put 7 in row 2, column 3.")).inRoot(isDialog()).check(matches(isDisplayed()))
+            onView(withContentDescription("Placement preview. The outlined cell shows 7 in row 2, column 3. The shading marks column 3."))
                 .inRoot(isDialog()).check(matches(allOf(withEffectiveVisibility(Visibility.VISIBLE), not(isClickable()))))
+                .check { view, error ->
+                    if (error != null) throw error
+                    val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    view.draw(Canvas(bitmap))
+                    val step = view.width / Sudoku.SIZE
+                    val inset = step / 5
+                    val target = bitmap.getPixel(2 * step + inset, step + inset)
+                    val related = bitmap.getPixel(2 * step + inset, 2 * step + inset)
+                    val outside = bitmap.getPixel(step + inset, step + inset)
+                    assertTrue(target != related && related != outside && target != outside)
+                }
             onView(withText("Close")).inRoot(isDialog()).perform(click())
-            assertCellDescription(0, "Row 1, column 1, empty")
-            assertCellDescription(1, "Row 1, column 2, given ${solution[1]}", selected = true)
+            assertCellDescription(11, "Row 2, column 3, empty")
+            assertCellDescription(0, "Row 1, column 1, empty", selected = true)
             onView(withText("Hint")).perform(scrollTo(), click())
             onView(withText("Show cell")).inRoot(isDialog()).perform(click())
-            assertCellDescription(0, "Row 1, column 1, empty", selected = true)
+            assertCellDescription(11, "Row 2, column 3, empty", selected = true)
             onView(withText("Undo")).check(matches(not(isEnabled())))
+        }
+    }
+
+    @Test fun contradictionHintShowsTheAssumptionAndTheDeadEnd() {
+        installFixture { game ->
+            game.autoNotes()
+            game.notesMode = true
+            repeat(Sudoku.COUNT * Sudoku.SIZE) {
+                val hint = checkNotNull(Sudoku.hint(game.values, crossedOff = game.crossedOffNotes(), notes = game.notes))
+                if (hint.technique == Technique.CONTRADICTION) return@installFixture
+                assertTrue(hint.removals.isNotEmpty())
+                for ((cell, digit) in hint.removals) {
+                    game.select(cell)
+                    assertTrue(game.enter(digit))
+                }
+            }
+            throw AssertionError("The fixture did not reach a contradiction hint")
+        }
+        ActivityScenario.launch(SudokuActivity::class.java).use {
+            onView(withText("Continue Puzzle")).perform(click())
+            onView(withText("Hint")).perform(scrollTo(), click())
+            onView(withContentDescription(startsWith("Assumption board."))).inRoot(isDialog())
+                .check(matches(allOf(withEffectiveVisibility(Visibility.VISIBLE), not(isClickable()))))
+            onView(withContentDescription(startsWith("Contradiction board."))).inRoot(isDialog())
+                .check(matches(allOf(withEffectiveVisibility(Visibility.VISIBLE), not(isClickable()))))
         }
     }
 

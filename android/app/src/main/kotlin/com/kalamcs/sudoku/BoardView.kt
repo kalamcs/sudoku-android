@@ -71,6 +71,9 @@ internal data class Diagram(
     val group: Set<Int> = emptySet(),
     val focus: Set<Int> = emptySet(),
     val crossed: Set<Int> = emptySet(),
+    val assumptions: Set<Int> = emptySet(),
+    val placements: Set<Int> = emptySet(),
+    val contradiction: Set<Int> = emptySet(),
 )
 
 internal class BoardView(
@@ -359,12 +362,16 @@ internal class BoardView(
             val errorHighlight = incorrect || ((selected || matching) && conflicting)
             val focus = example?.focus?.contains(cell) == true
             val crossed = example?.crossed?.contains(cell) == true
+            val assumed = example?.assumptions?.contains(cell) == true
+            val placed = example?.placements?.contains(cell) == true
+            val deadEnd = example?.contradiction?.contains(cell) == true
             val background = when {
-                errorHighlight || crossed -> palette.errorSurface
+                errorHighlight || crossed || deadEnd -> palette.errorSurface
                 selected -> palette.selectedCell
                 matching -> palette.matchingCell
-                focus -> palette.selectedCell
-                selection >= 0 && cell in Sudoku.peers[selection] || example?.group?.contains(cell) == true -> palette.relatedCell
+                focus || assumed -> palette.selectedCell
+                placed || selection >= 0 && cell in Sudoku.peers[selection] ||
+                    example?.group?.contains(cell) == true -> palette.relatedCell
                 else -> 0
             }
             if (background != 0) {
@@ -372,9 +379,10 @@ internal class BoardView(
                 canvas.drawRect(x, y, x + step, y + step, paint)
             }
             if (value != 0) {
-                val isGiven = active == null || active.puzzle.givens[cell] != 0
+                val isGiven = if (active != null) active.puzzle.givens[cell] != 0 else !assumed && !placed
                 paint.color = when {
                     incorrect || conflicting -> palette.error
+                    assumed -> palette.ink
                     isGiven -> palette.givenDigit
                     else -> palette.enteredDigit
                 }
@@ -407,8 +415,8 @@ internal class BoardView(
                     numeral(canvas, digit, noteX, noteY, step * .26f, if (selected || focus || marked) bold else regular)
                 }
             }
-            if (selected || focus || crossed) {
-                paint.color = if (errorHighlight || crossed) palette.error else palette.accent
+            if (selected || focus || crossed || assumed || deadEnd && example?.contradiction?.size == 1) {
+                paint.color = if (errorHighlight || crossed || deadEnd) palette.error else palette.accent
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = step * .065f
                 val inset = step * .045f
