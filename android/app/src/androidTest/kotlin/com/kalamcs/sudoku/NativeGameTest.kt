@@ -225,12 +225,19 @@ class NativeGameTest {
     }
 
     @Test fun contradictionHintShowsTheAssumptionAndTheDeadEnd() {
+        var reasoningStep = 0
+        lateinit var reasoningText: String
         installFixture { game ->
             game.autoNotes()
             game.notesMode = true
             repeat(Sudoku.COUNT * Sudoku.SIZE) {
                 val hint = checkNotNull(Sudoku.hint(game.values, crossedOff = game.crossedOffNotes(), notes = game.notes))
-                if (hint.technique == Technique.CONTRADICTION) return@installFixture
+                if (hint.technique == Technique.CONTRADICTION) {
+                    val index = hint.steps.indexOfFirst { it.details != null }
+                    reasoningStep = index + 1
+                    reasoningText = checkNotNull(hint.steps[index].details).invoke(HintBudget()).first().text
+                    return@installFixture
+                }
                 assertTrue(hint.removals.isNotEmpty())
                 for ((cell, digit) in hint.removals) {
                     game.select(cell)
@@ -246,6 +253,27 @@ class NativeGameTest {
                 .check(matches(allOf(withEffectiveVisibility(Visibility.VISIBLE), not(isClickable()))))
             onView(withContentDescription(startsWith("Contradiction board."))).inRoot(isDialog())
                 .check(matches(allOf(withEffectiveVisibility(Visibility.VISIBLE), not(isClickable()))))
+            onView(withText("Show reasoning for step $reasoningStep")).inRoot(isDialog()).perform(scrollTo(), object : ViewAction {
+                override fun getDescription() = "expand and wait for the proof step"
+                override fun getConstraints(): Matcher<View> = isDisplayed()
+                override fun perform(uiController: UiController, view: View) {
+                    click().perform(uiController, view)
+                    val deadline = SystemClock.uptimeMillis() + 5_000
+                    while (!view.isEnabled && SystemClock.uptimeMillis() < deadline) {
+                        uiController.loopMainThreadForAtLeast(50)
+                    }
+                    assertTrue("The proof step is still loading", view.isEnabled)
+                }
+            })
+            val reasoning = onView(withText(reasoningText)).inRoot(isDialog())
+            reasoning.check(matches(withEffectiveVisibility(Visibility.VISIBLE)))
+            val lesson = onView(allOf(withText(Technique.CONTRADICTION.title), isClickable())).inRoot(isDialog())
+            lesson.perform(scrollTo(), click())
+            pressBack()
+            lesson.check(matches(isDisplayed()))
+            reasoning.check(matches(withEffectiveVisibility(Visibility.VISIBLE)))
+            onView(withText("Hide reasoning for step $reasoningStep")).inRoot(isDialog())
+                .check(matches(withEffectiveVisibility(Visibility.VISIBLE)))
         }
     }
 
