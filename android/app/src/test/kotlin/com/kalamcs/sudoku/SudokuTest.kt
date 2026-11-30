@@ -163,6 +163,23 @@ class SudokuTest {
             "Only 5 remains for this cell.",
         ), hint.steps.map(HintStep::text))
         assertEquals(List(3) { Technique.HIDDEN_SINGLE }, hint.steps.mapNotNull(HintStep::technique))
+        val assumption = checkNotNull(hint.steps[1].proofGrid)
+        assertEquals(setOf(1), assumption.assumptions)
+        assertArrayEquals(board.copyOf().apply { this[1] = 3 }, assumption.values)
+        assertTrue(assumption.placements.isEmpty())
+        assertTrue(assumption.contradiction.isEmpty())
+        val finalGrid = checkNotNull(hint.steps[5].proofGrid)
+        assertEquals(setOf(1), finalGrid.assumptions)
+        assertEquals(setOf(29, 35, 36), finalGrid.placements)
+        assertEquals((54..62).toSet(), finalGrid.contradiction)
+        assertArrayEquals(assumption.values.copyOf().apply {
+            this[29] = 3
+            this[35] = 7
+            this[36] = 7
+        }, finalGrid.values)
+        assertTrue(finalGrid.contradiction.all { cell ->
+            finalGrid.values[cell] != 7 && (finalGrid.values[cell] != 0 || Sudoku.candidates(finalGrid.values, cell) and Sudoku.bit(7) == 0)
+        })
         val evidence = checkNotNull(hint.steps[5].details).invoke(HintBudget()).joinToString { it.text }
         assertTrue("Column 1 already contains 7" in evidence)
         assertTrue("Column 9 already contains 7" in evidence)
@@ -174,6 +191,9 @@ class SudokuTest {
         val first = checkNotNull(Sudoku.hint(puzzle))
         assertEquals(Technique.LOCKED_CANDIDATES, first.technique)
         assertEquals(listOf(CandidateRemoval(39, 2), CandidateRemoval(40, 2)), first.removals)
+        val region = checkNotNull(first.region)
+        assertTrue(region.cells.containsAll(first.focus.keys))
+        assertTrue(region.cells.containsAll(first.removals.map(CandidateRemoval::cell)))
         val crossedOff = IntArray(Sudoku.COUNT).apply { crossOff(first.removals) }
         var handledMore = false
         repeat(Sudoku.COUNT * Sudoku.SIZE) {
@@ -260,6 +280,17 @@ class SudokuTest {
         assertEquals(hint, Sudoku.hint(puzzle, notes = notes))
     }
 
+    @Test fun hiddenSingleHighlightsTheEntireColumnThatExplainsThePlacement() {
+        val puzzle = board("005806000000100000800007105790041502000000000030270400640700001002000060009000820")
+        val hint = checkNotNull(Sudoku.hint(puzzle))
+        assertEquals(Technique.HIDDEN_SINGLE, hint.technique)
+        assertEquals(11, hint.cell)
+        assertEquals(7, hint.digit)
+        assertTrue(Integer.bitCount(Sudoku.candidates(puzzle, hint.cell)) > 1)
+        assertEquals(HintRegion((2 until Sudoku.COUNT step Sudoku.SIZE).toSet(), "column 3"), hint.region)
+        assertEquals(listOf("In column 3, only row 2 can take 7."), hint.steps.map(HintStep::text))
+    }
+
     @Test fun expertAndHiddenPairHintsShowOnlyValidCandidatesToCrossOff() {
         val cases = listOf(
             Technique.HIDDEN_PAIR to "079000000060903107800750900008010030706000005003400000907200000680000002002160079",
@@ -303,20 +334,53 @@ class SudokuTest {
         assertEquals(3, hint.cell)
         assertEquals(8, hint.digit)
         var deadEnds = 0
-        fun checkBranches(steps: List<HintStep>) {
-            val choices = steps.filter { it.text.startsWith("What if") }
+        var nestedDeadEnds = 0
+        fun checkGrid(grid: HintProofGrid, assumptions: Map<Int, Int>) {
+            assertEquals(assumptions.keys, grid.assumptions)
+            assumptions.forEach { (cell, digit) -> assertEquals(digit, grid.values[cell]) }
+            assertEquals(board.indices.filter { board[it] == 0 && grid.values[it] != 0 && it !in assumptions }.toSet(), grid.placements)
+            assertTrue(board.indices.all { board[it] == 0 || board[it] == grid.values[it] })
+        }
+        fun checkBranches(steps: List<HintStep>, assumptions: Map<Int, Int>) {
+            val choices = steps.filter(HintStep::isProofBranch)
             if (choices.isNotEmpty()) {
-                choices.forEach { checkBranches(checkNotNull(it.details).invoke(HintBudget())) }
+                choices.forEach { choice ->
+                    val grid = checkNotNull(choice.proofGrid)
+                    val assumedCell = (grid.assumptions - assumptions.keys).single()
+                    assertTrue(grid.values[assumedCell] in 1..Sudoku.SIZE)
+                    assertTrue(grid.contradiction.isEmpty())
+                    val branchAssumptions = assumptions + (assumedCell to grid.values[assumedCell])
+                    checkGrid(grid, branchAssumptions)
+                    checkBranches(checkNotNull(choice.details).invoke(HintBudget()), branchAssumptions)
+                }
             } else {
                 val deadEnd = steps.first { it.text.startsWith("There is nowhere") || it.text.startsWith("No digit") }
                 assertTrue(checkNotNull(deadEnd.details).invoke(HintBudget()).isNotEmpty())
+                val grid = checkNotNull(deadEnd.proofGrid)
+                checkGrid(grid, assumptions)
+                if (deadEnd.text.startsWith("No digit")) {
+                    val blockedCell = grid.contradiction.single()
+                    assertEquals(0, grid.values[blockedCell])
+                    assertEquals(0, Sudoku.candidates(grid.values, blockedCell))
+                } else {
+                    val digit = deadEnd.text.substringAfter("put ").substringBefore(' ').toInt()
+                    assertEquals(Sudoku.SIZE, grid.contradiction.size)
+                    assertTrue(grid.contradiction.all { cell ->
+                        grid.values[cell] != digit && (grid.values[cell] != 0 ||
+                            Sudoku.candidates(grid.values, cell) and Sudoku.bit(digit) == 0)
+                    })
+                }
                 deadEnds++
+                if (assumptions.size > 1) nestedDeadEnds++
             }
         }
-        checkBranches(hint.steps)
+        val firstAssumption = checkNotNull(hint.steps.first { it.text.startsWith("Suppose") }.proofGrid)
+        checkGrid(firstAssumption, mapOf(3 to 6))
+        checkBranches(hint.steps, mapOf(3 to 6))
         val branch = hint.steps.first { it.text.startsWith("What if") }
         assertThrows(HintTimedOut::class.java) { checkNotNull(branch.details).invoke(HintBudget(0)) }
         assertTrue(deadEnds >= 2)
+        assertTrue(nestedDeadEnds >= 2)
         assertEquals(0, board[hint.cell])
     }
 

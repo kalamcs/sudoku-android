@@ -72,6 +72,9 @@ class AppearanceTest {
                 assertTrue("$label matching notes", colorContrast(palette.ink, palette.noteMarker) >= 4.5)
                 assertTrue("$label ordinary notes", colorContrast(palette.muted, palette.relatedCell) >= 4.5)
                 assertTrue("$label error notes", colorContrast(palette.error, palette.errorSurface) >= 4.5)
+                for (background in listOf(palette.surface, palette.selectedCell, palette.relatedCell)) {
+                    assertTrue("$label conflicting notes", colorContrast(palette.error, background) >= 4.5)
+                }
                 assertTrue("$label active control", colorContrast(palette.accentInk, palette.selectedCell) >= 4.5)
                 assertTrue("$label entered digit", colorContrast(palette.accentInk, palette.relatedCell) >= 4.5)
                 assertTrue("$label technique title", colorContrast(palette.accentInk, palette.toolbarSurface) >= 4.5)

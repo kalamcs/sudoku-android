@@ -67,7 +67,7 @@ class SudokuActivity : AppCompatActivity() {
     private var guideTab = GuideTab.RULES
     private var guideReturnToIndex = true
     private var guideScrollY = 0
-    private var guideReturnHint: HintDialogPosition? = null
+    private var guideReturnHint: HintNavigation? = null
     private var lesson: Technique? = null
     private var board: BoardView? = null
     private var controls: GameControls? = null
@@ -94,7 +94,12 @@ class SudokuActivity : AppCompatActivity() {
         val notes: IntArray,
     )
 
-    private data class HintDialogPosition(val scrollY: Int = 0, val previewOpen: Boolean = false)
+    private class HintReasoning {
+        val expanded = mutableSetOf<HintStep>()
+        val loaded = mutableMapOf<HintStep, List<HintStep>>()
+    }
+
+    private data class HintNavigation(val scrollY: Int, val reasoning: HintReasoning? = null)
 
     private data class GameControls(
         val time: TextView,
@@ -155,7 +160,7 @@ class SudokuActivity : AppCompatActivity() {
             guideReturnToIndex = state?.getBoolean("guideIndex", true) ?: true
             guideScrollY = state?.getInt("guideScrollY") ?: 0
             if (state?.containsKey("guideHintScrollY") == true) {
-                guideReturnHint = HintDialogPosition(state.getInt("guideHintScrollY"), state.getBoolean("guideHintPreviewOpen"))
+                guideReturnHint = HintNavigation(state.getInt("guideHintScrollY"))
             }
             settingsOrigin = if (state?.getBoolean("settingsFromGame") == true) Screen.GAME else Screen.HOME
             feedbackOrigin = Screen.entries.firstOrNull { it.name == state?.getString("feedbackOrigin") }
@@ -215,10 +220,7 @@ class SudokuActivity : AppCompatActivity() {
         outState.putString("guideTab", guideTab.name)
         outState.putBoolean("guideIndex", guideReturnToIndex)
         outState.putInt("guideScrollY", guideScrollY)
-        guideReturnHint?.let { position ->
-            outState.putInt("guideHintScrollY", position.scrollY)
-            outState.putBoolean("guideHintPreviewOpen", position.previewOpen)
-        }
+        guideReturnHint?.let { outState.putInt("guideHintScrollY", it.scrollY) }
         outState.putString("lesson", lesson?.name)
         outState.putBoolean("settingsFromGame", settingsOrigin == Screen.GAME)
         outState.putString("feedbackOrigin", feedbackOrigin.name)
@@ -929,12 +931,12 @@ class SudokuActivity : AppCompatActivity() {
 
     private fun leaveSettings() = returnTo(settingsOrigin)
 
-    private fun openGuide(technique: Technique? = null, hintToRestore: HintDialogPosition? = null) {
+    private fun openGuide(technique: Technique? = null, hintNavigation: HintNavigation? = null) {
         guideOrigin = screen
         guideReturnToIndex = technique == null
         guideTab = GuideTab.RULES
         guideScrollY = 0
-        guideReturnHint = hintToRestore
+        guideReturnHint = hintNavigation
         pauseGameForNavigation()
         if (technique == null) renderGuide() else renderLesson(technique)
     }
@@ -977,11 +979,12 @@ class SudokuActivity : AppCompatActivity() {
     }
 
     private fun leaveGuide() {
-        val restore = guideReturnHint
+        val hintNavigation = guideReturnHint
+        val hintLesson = lesson
         guideReturnHint = null
         returnTo(guideOrigin)
-        if (screen == Screen.GAME && restore != null) {
-            requestHint(restore)
+        if (screen == Screen.GAME && hintNavigation != null) {
+            requestHint(hintNavigation, hintLesson)
         }
     }
 
@@ -1000,7 +1003,7 @@ class SudokuActivity : AppCompatActivity() {
         hintTask = null
     }
 
-    private fun requestHint(position: HintDialogPosition = HintDialogPosition()) {
+    private fun requestHint(navigation: HintNavigation? = null, returnFrom: Technique? = null) {
         val active = game ?: return
         if (active.paused || active.finished || hintPending) return
         val mistakes = active.mistakes()
@@ -1012,7 +1015,7 @@ class SudokuActivity : AppCompatActivity() {
         val previous = hintProgress
         if (previous != null && previous.values.contentEquals(active.values) &&
             previous.crossedOff.contentEquals(crossedOff) && previous.notes.contentEquals(active.notes)) {
-            showHint(previous.hint, previous.values, position)
+            showHint(previous.hint, previous.values, navigation, returnFrom)
             return
         }
         hintPending = true
@@ -1039,7 +1042,7 @@ class SudokuActivity : AppCompatActivity() {
                     result.isFailure -> message("Hint", "Finding an explanation took too long. You can try again.")
                     hint != null -> {
                         hintProgress = HintProgress(values, hint, crossedOff, notes)
-                        showHint(hint, values, position)
+                        showHint(hint, values, navigation?.copy(reasoning = null), returnFrom)
                     }
                     else -> message("Hint", "There is no forced move to show for this board.")
                 }
@@ -1057,7 +1060,7 @@ class SudokuActivity : AppCompatActivity() {
             .showThemed()
     }
 
-    private fun showHint(hint: Hint, values: IntArray, position: HintDialogPosition) {
+    private fun showHint(hint: Hint, values: IntArray, navigation: HintNavigation?, returnFrom: Technique?) {
         val panel = ui.column().apply { setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(12)) }
         val removing = hint.removals.isNotEmpty()
         val summary = ui.card(12).apply { background = ui.shape(ui.palette.selectedCell, 12) }
@@ -1072,20 +1075,29 @@ class SudokuActivity : AppCompatActivity() {
             ui.add(summary, ui.heading("Put ${hint.digit} in ${Sudoku.name(hint.cell)}.", 17))
         }
         ui.add(panel, summary)
-        val preview = if (removing) addHintPreview(panel, hint, values, position.previewOpen) else null
+        addHintPreview(panel, hint, values)
         ui.add(panel, ui.heading("Why this works", 17), 15)
+        if (hint.technique == Technique.CONTRADICTION) {
+            ui.add(panel, ui.text("Outlines mark assumptions. Shading marks forced moves. Red marks the contradiction.", 13), 5)
+        }
+        val reasoning = navigation?.reasoning ?: HintReasoning()
         val reason = hint.steps.singleOrNull()
-        if (!removing && reason != null && reason.details == null) ui.add(panel, ui.text(reason.text, 15), 6)
-        else addSteps(panel, hint.steps)
+        if (!removing && reason != null && reason.details == null && reason.proofGrid == null) ui.add(panel, ui.text(reason.text, 15), 6)
+        else addSteps(panel, hint.steps, reasoning)
         val techniques = (listOf(hint.technique) + hint.steps.mapNotNull { it.technique }).distinct()
         ui.add(panel, ui.heading("Technique guide", 16), 18)
         val scroll = ScrollView(this).apply { addView(panel) }
         for (technique in techniques) {
-            ui.add(panel, ui.button(technique.title) {
-                openGuide(technique, HintDialogPosition(scroll.scrollY, preview?.visibility == View.VISIBLE))
-            }, 5)
+            val button = ui.button(technique.title) {
+                openGuide(technique, HintNavigation(scroll.scrollY, reasoning))
+            }
+            ui.add(panel, button, 5)
+            // When the activity has been recreated, the lesson button is a stable scroll target.
+            if (navigation != null && navigation.reasoning == null && technique == returnFrom) {
+                scroll.doOnLayout { scroll.scrollTo(0, button.top) }
+            }
         }
-        if (position.scrollY > 0) scroll.doOnLayout { it.scrollTo(0, position.scrollY) }
+        if (navigation?.reasoning != null) scroll.doOnLayout { it.scrollTo(0, navigation.scrollY) }
         AlertDialog.Builder(this)
             .setTitle(hint.heading)
             .setView(scroll)
@@ -1098,28 +1110,38 @@ class SudokuActivity : AppCompatActivity() {
             .showThemed()
     }
 
-    private fun addHintPreview(panel: LinearLayout, hint: Hint, values: IntArray, previewOpen: Boolean): View {
-        val removals = hint.removals.groupBy { it.cell }
-        val notes = IntArray(Sudoku.COUNT)
-        for ((cell, candidates) in hint.focus) notes[cell] = candidates
-        for ((cell, entries) in removals) notes[cell] = entries.fold(0) { mask, entry -> mask or Sudoku.bit(entry.digit) }
-        val preview = BoardView(this, ui.palette).apply {
-            render(Diagram(values, notes, focus = hint.focus.keys, crossed = removals.keys),
-                "Candidate elimination. The shaded cells show the pattern. The marked notes are the candidates to cross off.")
-            visibility = if (previewOpen) View.VISIBLE else View.GONE
+    private fun addHintPreview(panel: LinearLayout, hint: Hint, values: IntArray) {
+        val region = hint.region
+        val group = region?.cells.orEmpty()
+        val areaDescription = region?.let { " The shading marks ${it.label}." }.orEmpty()
+        if (hint.removals.isEmpty()) {
+            val previewValues = values.copyOf().apply { this[hint.cell] = hint.digit }
+            val target = setOf(hint.cell)
+            addHintGrid(panel, Diagram(previewValues, group = group, focus = target, placements = target),
+                "Placement preview. The outlined cell shows ${hint.digit} in ${Sudoku.name(hint.cell)}.$areaDescription")
+        } else {
+            val removals = hint.removals.groupBy { it.cell }
+            val notes = IntArray(Sudoku.COUNT)
+            for ((cell, candidates) in hint.focus) notes[cell] = candidates
+            for ((cell, entries) in removals) notes[cell] = entries.fold(0) { mask, entry -> mask or Sudoku.bit(entry.digit) }
+            addHintGrid(panel, Diagram(values, notes, group = group, focus = hint.focus.keys, crossed = removals.keys),
+                "Candidate elimination. Red marks the candidates to cross off.$areaDescription")
         }
-        lateinit var toggle: AppCompatButton
-        toggle = ui.button(if (previewOpen) "Hide board preview" else "Show board preview") {
-            val show = preview.visibility != View.VISIBLE
-            preview.visibility = if (show) View.VISIBLE else View.GONE
-            toggle.text = if (show) "Hide board preview" else "Show board preview"
-        }
-        ui.add(panel, toggle, 8)
-        ui.add(panel, preview, 6)
-        return preview
     }
 
-    private fun addSteps(panel: LinearLayout, steps: List<HintStep>) {
+    private fun addHintGrid(panel: LinearLayout, diagram: Diagram, description: String) {
+        val preview = BoardView(this, ui.palette).apply { render(diagram, description) }
+        ui.add(panel, preview, 8)
+    }
+
+    private fun addProofGrid(panel: LinearLayout, step: HintStep) {
+        val proof = step.proofGrid ?: return
+        val description = if (proof.contradiction.isEmpty()) "Assumption board." else "Contradiction board."
+        addHintGrid(panel, Diagram(proof.values, assumptions = proof.assumptions, placements = proof.placements,
+            contradiction = proof.contradiction), "$description ${step.text}")
+    }
+
+    private fun addSteps(panel: LinearLayout, steps: List<HintStep>, state: HintReasoning) {
         for ((index, step) in steps.withIndex()) {
             val card = ui.card(10).apply { background = ui.shape(ui.palette.toolbarSurface, 10) }
             val row = ui.row().apply { gravity = Gravity.TOP }
@@ -1134,52 +1156,72 @@ class SudokuActivity : AppCompatActivity() {
             ui.equal(row, copy, 8)
             ui.add(card, row)
             ui.add(panel, card, 7)
+            if (!step.isProofBranch) addProofGrid(card, step)
             val detail = step.details ?: continue
             val children = ui.column().apply {
-                setPadding(ui.dp(10), 0, 0, 0)
+                if (!step.isProofBranch) setPadding(ui.dp(10), 0, 0, 0)
                 visibility = View.GONE
             }
-            var loaded = false
+            val reasoning = if (step.isProofBranch) {
+                addProofGrid(children, step)
+                ui.column().also { ui.add(children, it, 8) }
+            } else children
+            val show = "Show reasoning for step ${index + 1}"
+            val hide = "Hide reasoning for step ${index + 1}"
             lateinit var toggle: AppCompatButton
-            toggle = ui.button("Show reasoning for step ${index + 1}") {
+            fun loadReasoning() {
+                if (step in state.loaded) return
+                val owner = pageDialog ?: return
+                toggle.isEnabled = false
+                reasoning.removeAllViews()
+                ui.add(reasoning, ui.text("Finding the reasoning…", 14, ui.palette.muted))
+                lateinit var task: Future<*>
+                task = hintWorker.submit {
+                    val expanded = try {
+                        detail(HintBudget())
+                    } catch (_: CancellationException) {
+                        return@submit
+                    } catch (_: HintTimedOut) {
+                        null
+                    }
+                    runOnUiThread {
+                        detailTasks.remove(task)
+                        if (pageDialog !== owner || !owner.isShowing) return@runOnUiThread
+                        reasoning.removeAllViews()
+                        if (expanded == null) {
+                            ui.add(reasoning, ui.text("Finding the reasoning took too long. Close and reopen this step to retry."))
+                        } else {
+                            state.loaded[step] = expanded
+                            addSteps(reasoning, expanded, state)
+                        }
+                        toggle.isEnabled = true
+                    }
+                }
+                detailTasks.add(task)
+            }
+            toggle = ui.button(show) {
                 if (children.visibility == View.VISIBLE) {
                     children.visibility = View.GONE
-                    toggle.text = "Show reasoning for step ${index + 1}"
+                    state.expanded.remove(step)
+                    toggle.text = show
                 } else {
                     children.visibility = View.VISIBLE
-                    toggle.text = "Hide reasoning for step ${index + 1}"
-                    if (!loaded) {
-                        val owner = pageDialog ?: return@button
-                        toggle.isEnabled = false
-                        ui.add(children, ui.text("Finding the reasoning…", 14, ui.palette.muted))
-                        lateinit var task: Future<*>
-                        task = hintWorker.submit {
-                            val expanded = try {
-                                detail(HintBudget())
-                            } catch (_: CancellationException) {
-                                return@submit
-                            } catch (_: HintTimedOut) {
-                                null
-                            }
-                            runOnUiThread {
-                                detailTasks.remove(task)
-                                if (pageDialog !== owner || !owner.isShowing) return@runOnUiThread
-                                children.removeAllViews()
-                                if (expanded == null) {
-                                    ui.add(children, ui.text("Finding the reasoning took too long. Close and reopen this step to retry."))
-                                } else {
-                                    loaded = true
-                                    addSteps(children, expanded)
-                                }
-                                toggle.isEnabled = true
-                            }
-                        }
-                        detailTasks.add(task)
-                    }
+                    state.expanded.add(step)
+                    toggle.text = hide
+                    loadReasoning()
                 }
             }
             ui.add(card, toggle, 6)
-            ui.add(card, children, 2)
+            ui.add(if (step.isProofBranch) panel else card, children, 2)
+            val loaded = state.loaded[step]
+            if (loaded != null) addSteps(reasoning, loaded, state)
+            if (step in state.expanded) {
+                children.visibility = View.VISIBLE
+                toggle.text = hide
+                if (loaded == null) toggle.post {
+                    if (toggle.isAttachedToWindow && toggle.isEnabled && step in state.expanded) loadReasoning()
+                }
+            }
         }
     }
 

@@ -447,6 +447,22 @@ class GameTest {
         assertEquals(0, game.matchingNote(2))
     }
 
+    @Test fun pencilMarkConflictsFollowTheCurrentRowColumnAndBox() {
+        val game = game()
+        val cell = 3
+        game.select(cell)
+        game.notesMode = true
+        for (digit in listOf(3, 4, 6, 9)) assertTrue(game.enter(digit))
+        val conflicts = Sudoku.bit(3) or Sudoku.bit(4) or Sudoku.bit(9)
+        assertEquals(conflicts, game.conflictingNotes(cell))
+        assertTrue(game.undo())
+        assertEquals(conflicts and Sudoku.bit(9).inv(), game.conflictingNotes(cell))
+        assertTrue(game.redo())
+        val restored = checkNotNull(SaveFormat.game(SaveFormat.encode(game, 0)))
+        assertEquals(conflicts, restored.conflictingNotes(cell))
+        assertTrue(restored.notes[cell] and Sudoku.bit(6) != 0)
+    }
+
     @Test fun pausedGameDoesNotAccumulateTime() {
         val game = game()
         game.start(1_000)
