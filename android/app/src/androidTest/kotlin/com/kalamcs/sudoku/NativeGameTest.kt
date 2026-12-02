@@ -160,7 +160,11 @@ class NativeGameTest {
     }
 
     @Test fun hintShowsCandidateEliminationsWithAReadOnlyBoardPreview() {
-        installFixture()
+        val notes = IntArray(Sudoku.COUNT).apply {
+            this[39] = Sudoku.bit(2)
+            this[40] = Sudoku.bit(2)
+        }
+        installFixture(notes = notes)
         ActivityScenario.launch(SudokuActivity::class.java).use { scenario ->
             onView(withText("Continue Puzzle")).perform(click())
             assertCellDescription(1, "Row 1, column 2, empty", selected = true)
@@ -181,10 +185,10 @@ class NativeGameTest {
             preview.check(matches(withEffectiveVisibility(Visibility.VISIBLE)))
             onView(withText("Close")).inRoot(isDialog()).perform(click())
             assertCellDescription(1, "Row 1, column 2, empty", selected = true)
-            assertCellDescription(39, "Row 5, column 4, empty")
+            assertCellDescription(39, "Row 5, column 4, notes 2")
             onView(withText("Hint")).perform(scrollTo(), click())
             onView(withText("Show first cell")).inRoot(isDialog()).perform(click())
-            assertCellDescription(39, "Row 5, column 4, empty", selected = true)
+            assertCellDescription(39, "Row 5, column 4, notes 2", selected = true)
             onView(withText("Undo")).check(matches(not(isEnabled())))
         }
     }
@@ -1127,10 +1131,14 @@ class NativeGameTest {
         }
     }
 
-    private fun installFixture(elapsedMs: Long = 11_000, edit: (Game) -> Unit = {}) {
+    private fun installFixture(
+        elapsedMs: Long = 11_000,
+        notes: IntArray = IntArray(Sudoku.COUNT),
+        edit: (Game) -> Unit = {},
+    ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val board = checkNotNull(Sudoku.decode(Guide.PROOF_BOARD))
-        val game = Game(Puzzle(Difficulty.EXTREME, board, checkNotNull(Sudoku.solve(board))), elapsedMs = elapsedMs)
+        val game = Game(Puzzle(Difficulty.EXTREME, board, checkNotNull(Sudoku.solve(board))), notes = notes, elapsedMs = elapsedMs)
         edit(game)
         GameStore(context).save(game, SystemClock.elapsedRealtime())
     }

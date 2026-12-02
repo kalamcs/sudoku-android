@@ -42,8 +42,7 @@ through 9 exactly once. The starting clues stay fixed.
   when you close the app and continue the saved puzzle later.
 - **Hint** counts incorrect entries first and offers to highlight them. On a
   correct board, it works through the techniques in How to Play. A hint can
-  explain a placement or show which candidates to cross off. Hint skips
-  candidates you already crossed off, including removals in saved undo history.
+  explain a placement or show which visible pencil marks to cross off.
   After you cross off the last candidate in a hint, the next request advances.
   If you open a technique from a hint, Back reopens the hint. Proof by
   contradiction is the last resort. Open the reasoning under a step to see the
