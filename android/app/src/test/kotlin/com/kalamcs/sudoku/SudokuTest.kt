@@ -269,6 +269,42 @@ class SudokuTest {
         assertEquals(original, Sudoku.hint(puzzle, notes = sparse))
     }
 
+    @Test fun theReportedNakedPairOnlySuggestsCrossingOffVisibleNotes() {
+        val puzzle = board("800703000143200700057410030300000000000309007029500403000904308030105602000030050")
+        val pair = Sudoku.bit(6) or Sudoku.bit(8)
+        val notes = IntArray(Sudoku.COUNT).apply {
+            this[4] = Sudoku.bit(5) or Sudoku.bit(9)
+            for (cell in listOf(6, 7, 8, 32, 50)) this[cell] = Sudoku.bit(1)
+            this[13] = this[4]
+            this[14] = pair
+            this[23] = pair
+            for (cell in listOf(31, 40)) this[cell] = Sudoku.bit(4)
+            for (cell in 33..35) this[cell] = Sudoku.bit(9)
+            for (cell in listOf(54, 56)) this[cell] = Sudoku.bit(5)
+            for (cell in listOf(61, 70)) this[cell] = Sudoku.bit(7)
+        }
+        val original = checkNotNull(Sudoku.hint(puzzle))
+        assertEquals(Technique.NAKED_PAIR, original.technique)
+        assertEquals(setOf(32, 50, 77), original.removals.map { it.cell }.toSet())
+
+        val hint = checkNotNull(Sudoku.hint(puzzle, notes = notes))
+        assertTrue(hint.removals.none { it in original.removals })
+        assertTrue(hint.removals.all { notes[it.cell] and Sudoku.bit(it.digit) != 0 })
+
+        notes[50] = notes[50] or Sudoku.bit(8)
+        val partial = checkNotNull(Sudoku.hint(puzzle, notes = notes))
+        assertEquals(listOf(CandidateRemoval(50, 8)), partial.removals)
+        assertEquals(Technique.NAKED_PAIR, partial.technique)
+    }
+
+    @Test fun aBoardWithoutPencilMarksGetsAPlacementInsteadOfACrossOffHint() {
+        val puzzle = board(Guide.PROOF_BOARD)
+        assertTrue(checkNotNull(Sudoku.hint(puzzle)).removals.isNotEmpty())
+        val hint = checkNotNull(Sudoku.hint(puzzle, notes = IntArray(Sudoku.COUNT)))
+        assertTrue(hint.removals.isEmpty())
+        assertEquals(checkNotNull(Sudoku.uniqueSolution(puzzle))[hint.cell], hint.digit)
+    }
+
     @Test fun theReportedEasyPuzzleExplainsTheSingleInOneSentence() {
         val puzzle = board("068290000000700001170038609810027054702003196056904000001389007604000900900540208")
         val hint = checkNotNull(Sudoku.hint(puzzle))

@@ -276,7 +276,7 @@ internal object Sudoku {
                 val affected = other.cells.filter { it !in unit.cells && candidates[it] and bit(digit) != 0 }
                 if (affected.isEmpty()) continue
                 val reason = "In ${unit.name}, ${digit} can only go in ${places.joinToString(" or ") { placeIn(unit, it) }}. " +
-                    "Those cells share ${other.name}. Cross off ${digit} elsewhere in ${other.name}, outside ${unit.name}."
+                    "Those cells share ${other.name}, so ${digit} cannot go elsewhere in ${other.name} outside ${unit.name}."
                 return Elimination(affected, bit(digit), unit.cells.filter { it !in other.cells }.map { it * 10 + digit },
                     HintStep(reason, Technique.LOCKED_CANDIDATES), places,
                     region = HintRegion(unit.region.cells + other.region.cells, "${unit.name} and ${other.name}"))
@@ -294,7 +294,7 @@ internal object Sudoku {
                 if (affected.isEmpty()) continue
                 val needs = cells.flatMap { cell -> digitsIn(ALL and mask.inv()).map { cell * 10 + it } }
                 val reason = "The cells at ${name(cells[0])} and ${name(cells[1])} must take " +
-                    "${join(digitsIn(mask))} in some order. Cross off both digits elsewhere in ${unit.name}."
+                    "${join(digitsIn(mask))} in some order, so neither digit can go elsewhere in ${unit.name}."
                 return Elimination(affected, mask, needs, HintStep(reason, Technique.NAKED_PAIR), cells, region = unit.region)
             }
         }
@@ -328,7 +328,7 @@ internal object Sudoku {
                 if (affected.isEmpty()) return@choose null
                 val needs = cells.flatMap { cell -> digitsIn(ALL and mask.inv()).map { cell * 10 + it } }
                 val reason = "At ${join(cells.map(::name))}, the only candidates across these cells are ${join(digitsIn(mask))}. " +
-                    "These cells need one of each, so cross off those candidates from the other cells in ${unit.name}."
+                    "These cells need one of each, so those digits cannot go in the other cells in ${unit.name}."
                 Elimination(affected, mask, needs, HintStep(reason, Technique.NAKED_PAIR, heading), cells.toList(),
                     region = unit.region)
             }
@@ -355,7 +355,7 @@ internal object Sudoku {
                 if (affected.isEmpty()) return@choose null
                 val needs = unit.cells.filter { it !in focus }.flatMap { cell -> chosen.map { cell * 10 + it } }
                 val reason = "In ${unit.name}, ${join(chosen)} can go only in ${join(focus.map(::name))}. " +
-                    "Keep those ${if (size == 2) "two digits" else "digits"} in these cells and cross off their other candidates."
+                    "These cells must take those digits, so their other candidates cannot be used."
                 Elimination(affected, remove, needs, HintStep(reason, Technique.HIDDEN_PAIR, heading), focus,
                     region = unit.region)
             }
@@ -387,7 +387,7 @@ internal object Sudoku {
                     val crossNames = "${crossKind.label}s ${join(crossing.map { it + 1 })}"
                     val reason = "In $baseNames, the only spots for $digit lie in $crossNames. " +
                         "Each ${kind.label} needs its own $digit, using up all of those crossing lines. " +
-                        "Cross off $digit in $crossNames outside $baseNames."
+                        "That rules out $digit in $crossNames outside $baseNames."
                     val region = units.filter { unit ->
                         if (unit.kind == kind) unit.index in chosen
                         else unit.kind == crossKind && unit.index in crossing
@@ -422,7 +422,7 @@ internal object Sudoku {
                     val reason = "The pivot at ${name(pivot)} can be ${join(digitsIn(middle))}. " +
                         "If it is ${Integer.numberOfTrailingZeros(shared)}, ${name(first)} must be $digit. " +
                         "If it is ${Integer.numberOfTrailingZeros(other)}, ${name(second)} must be $digit. " +
-                        "Any cell that shares a row, column, or box with both pincers can cross off $digit."
+                        "A cell that shares a row, column, or box with both pincers cannot take $digit."
                     return Elimination(affected, extra, needs, HintStep(reason, Technique.XY_WING), focus)
                 }
             }
@@ -436,8 +436,8 @@ internal object Sudoku {
         board: IntArray,
         candidates: IntArray,
         budget: HintBudget,
-        crossedOff: IntArray,
-        completeNotes: IntArray?,
+        hasCompleteNotes: Boolean,
+        canCrossOff: (Int) -> Boolean,
     ): Analysis {
         val eliminations = mutableListOf<Elimination>()
         try {
@@ -455,11 +455,11 @@ internal object Sudoku {
                     candidates[cell] = candidates[cell] and step.mask.inv()
                 }
                 eliminations += step
-                if (completeNotes != null && step.removed.any { hasCandidate(it, completeNotes) }) break
+                if (hasCompleteNotes && step.removed.any(canCrossOff)) break
             }
         } catch (timeout: HintTimedOut) {
             // A proven elimination that still applies is useful after a placement search times out.
-            if (completeNotes != null || eliminations.none { step -> step.removed.any { !hasCandidate(it, crossedOff) } }) {
+            if (eliminations.none { step -> step.removed.any(canCrossOff) }) {
                 throw timeout
             }
         }
@@ -644,14 +644,18 @@ internal object Sudoku {
             indexes.any { cell -> board[cell] != 0 && peers[cell].any { board[it] == board[cell] } }) return null
         val candidates = candidateBoard(board)
         // Notes choose which proven step to show. Deductions always start from the placed digits.
-        val completeNotes = notes?.takeIf { masks ->
-            masks.size == COUNT &&
-                indexes.any { masks[it] and candidates[it] != 0 } &&
+        val visibleNotes = notes?.takeIf { it.size == COUNT }
+        val hasCompleteNotes = visibleNotes?.let { masks ->
+            indexes.any { masks[it] and candidates[it] != 0 } &&
                 indexes.all { candidates[it] and (masks[it] or crossedOff[it]).inv() == 0 }
+        } ?: false
+        fun canCrossOff(candidate: Int): Boolean {
+            return if (visibleNotes != null) hasCandidate(candidate, visibleNotes)
+            else !hasCandidate(candidate, crossedOff)
         }
-        val analysis = analyze(board, candidates, budget, crossedOff, completeNotes)
+        val analysis = analyze(board, candidates, budget, hasCompleteNotes, ::canCrossOff)
         analysis.move?.let { move ->
-            if (analysis.eliminations.isEmpty() || completeNotes != null) {
+            if (analysis.eliminations.isEmpty() || hasCompleteNotes) {
                 val direct = if (analysis.eliminations.isEmpty()) {
                     move.copy(unit = cellUnits[move.cell].firstOrNull { places(it, move.digit, analysis.candidates).size == 1 })
                 } else move
@@ -670,15 +674,15 @@ internal object Sudoku {
                 region = move.hintRegion())
         }
         for ((index, step) in analysis.eliminations.withIndex()) {
-            val removals = step.removed.filter {
-                if (completeNotes != null) hasCandidate(it, completeNotes) else !hasCandidate(it, crossedOff)
-            }.map { CandidateRemoval(it / 10, it % 10) }
+            val removals = step.removed.filter(::canCrossOff).map { CandidateRemoval(it / 10, it % 10) }
             if (removals.isEmpty()) continue
             val first = removals.first()
             val technique = checkNotNull(step.reason.technique)
-            val reasoning = if (completeNotes != null) listOf(step.reason)
+            val reasoning = if (hasCompleteNotes) listOf(step.reason)
                 else relevant(analysis.eliminations.take(index), step.needs.toMutableSet()) + step.reason
-            return Hint(first.cell, first.digit, technique, reasoning, removals, step.focusNotes,
+            val focus = if (visibleNotes == null) step.focusNotes
+                else step.focusNotes.mapValues { (cell, mask) -> mask and visibleNotes[cell] }
+            return Hint(first.cell, first.digit, technique, reasoning, removals, focus,
                 step.reason.heading ?: technique.title, step.region)
         }
         val cell = mostConstrained(analysis.candidates) ?: return null
