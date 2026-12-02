@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Free, ad-free Sudoku for Android with offline play, four difficulty levels, unlimited hints, and six colour palettes.">
+  <title>Sudoku for Android</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: #f5f7fc;
+      --text: #192538;
+      --muted: #46556c;
+      --link: #174da7;
+      --button: #2058b9;
+      --button-text: #fff;
+      --line: #ccd7eb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #111a2a;
+        --text: #eef3fb;
+        --muted: #bac7da;
+        --link: #adcbff;
+        --button: #a9c7ff;
+        --button-text: #102244;
+        --line: #34465f;
+      }
+    }
+    body {
+      margin: 0;
+      background: var(--background);
+      color: var(--text);
+      font: 1rem/1.65 system-ui, sans-serif;
+    }
+    main {
+      max-width: 44rem;
+      margin: 0 auto;
+      padding: clamp(2rem, 8vw, 5rem) 1.25rem 3rem;
+    }
+    h1, h2 { line-height: 1.15; }
+    h1 {
+      margin: 0;
+      font-size: clamp(2.5rem, 8vw, 4rem);
+      letter-spacing: -.045em;
+    }
+    h2 { margin: 0; font-size: 1.4rem; }
+    header > p {
+      max-width: 36rem;
+      color: var(--muted);
+      font-size: 1.2rem;
+    }
+    section {
+      margin-top: 2rem;
+      padding-top: 1.75rem;
+      border-top: 1px solid var(--line);
+    }
+    a { color: var(--link); text-underline-offset: .18em; }
+    a:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+    ul { padding-inline-start: 1.25rem; }
+    li + li { margin-top: .65rem; }
+    .page-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: .75rem 1.25rem;
+      margin-top: 1.5rem;
+    }
+    .store-link {
+      padding: .55rem 1rem;
+      border-radius: .5rem;
+      background: var(--button);
+      color: var(--button-text);
+      font-weight: 650;
+      text-decoration: none;
+    }
+    .store-link:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Sudoku for Android</h1>
+      <p>A free, ad-free Sudoku game you can play entirely offline. Play as many puzzles as you like, from a quick Easy grid to an Extreme puzzle that takes real work to solve.</p>
+      <nav class="page-links" aria-label="Sudoku links">
+        <a class="store-link" href="https://play.google.com/store/apps/details?id=com.kalamcs.sudoku">Google Play</a>
+        <a href="https://github.com/kalamcs/sudoku-android">View the source on GitHub</a>
+      </nav>
+    </header>
+
+    <section aria-labelledby="why">
+      <h2 id="why">Why I built it</h2>
+      <p>I wanted a Sudoku game I could open anywhere and play at my own pace. A game that runs entirely on your phone can give you the full experience for free. Every difficulty is available from the start, and you can ask for as many hints as you need.</p>
+    </section>
+
+    <section aria-labelledby="features">
+      <h2 id="features">Make it your game</h2>
+      <ul>
+        <li><strong>Four difficulty levels.</strong> Start with Easy, work your way through Medium and Hard, or try Extreme puzzles that reward advanced solving techniques. Every puzzle has one solution.</li>
+        <li><strong>Unlimited hints that explain the logic.</strong> See what to place or which pencil marks to cross off, then read the reasoning. The built-in guide includes worked examples you can revisit anytime.</li>
+        <li><strong>Controls that make solving easier.</strong> Pencil in candidates or fill them automatically, highlight matching digits, and zoom in when you need a closer look. Undo and redo let you revisit moves, and the game saves your progress so you can pick up where you left off.</li>
+        <li><strong>A board that fits how you play.</strong> Choose Light, Dark, or System appearance and pick from six colour palettes. Set your preferred keypad layout and decide whether to pick the cell or the digit first.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="privacy">
+      <h2 id="privacy">Offline and private</h2>
+      <p>Playing Sudoku requires no account or internet connection. Your puzzles, notes, statistics, and preferences stay on your device. The game collects no gameplay data. If you choose to send feedback, that submission goes through Firebase, and you can include an email address if you’d like a reply. <a href="privacy.html">Privacy policy</a></p>
+    </section>
+
+    <section aria-labelledby="contribute">
+      <h2 id="contribute">Help improve Sudoku</h2>
+      <p>You can browse the Kotlin source code and build the Android app yourself.</p>
+      <ul>
+        <li>Found a bug or have a feature idea? Describe what happened or what you’d like to see. <a href="https://github.com/kalamcs/sudoku-android/issues">Open an issue</a></li>
+        <li>Have a fix or improvement ready? Fork the repository and submit your changes. <a href="https://github.com/kalamcs/sudoku-android/pulls">Open a pull request</a></li>
+        <li>Prefer to send a note from your phone? Open <strong>Menu → Send Feedback</strong> in the game.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="license">
+      <h2 id="license">License</h2>
+      <p>Sudoku for Android is source available under the <strong>PolyForm Noncommercial License 1.0.0</strong>. You can use, modify, and share the code for noncommercial purposes under the license terms. Copyright © 2026 Kalam Shah. <a href="https://github.com/kalamcs/sudoku-android/blob/main/LICENSE">License</a> · <a href="https://github.com/kalamcs/sudoku-android/blob/main/NOTICE">Required notices and third-party credits</a></p>
+    </section>
+  </main>
+</body>
+</html>
