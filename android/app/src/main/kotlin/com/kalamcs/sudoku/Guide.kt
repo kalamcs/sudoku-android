@@ -215,6 +215,9 @@ internal class GuideScreen(private val context: Context, private val ui: Ui) {
         ui.add(page, ui.text("Choose Digit first under Settings → Entry order to select a keypad digit before tapping cells. The digit stays selected until you tap it again or choose another digit. Each key shows how many placements remain.", 14), 7)
         ui.add(page, ui.text("Turn on Notes to pencil in candidates. Auto-fill Candidates lists the digits allowed by the current row, column, and box. Use Hint to check entries or see an explained move.", 14), 7)
         ui.add(page, ui.text("Rows are numbered top to bottom. Columns are numbered left to right. Boxes 1–3 are across the top, 4–6 across the middle, and 7–9 across the bottom.", 14), 7)
+        ui.add(page, ui.heading("Checkpoints", 18), 17)
+        ui.add(page, ui.text("Before trying a move, tap Set above the board. Tap the CP button to see your checkpoints and the first move tried after each one. Use Set another checkpoint to save up to five.", 14), 5)
+        ui.add(page, ui.text("Restore brings back the saved board and notes while the timer keeps running. Restoring removes that checkpoint and any newer checkpoints. Use Redo to replay the moves you backed out of, or make a new move to try a different path.", 14), 7)
     }
 
     fun strategies(page: LinearLayout, onLesson: (Technique) -> Unit) {

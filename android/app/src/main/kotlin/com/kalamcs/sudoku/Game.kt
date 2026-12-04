@@ -5,8 +5,25 @@ package com.kalamcs.sudoku
 
 internal data class PrunedNotes(val cell: Int, val peers: List<Int>, val entryNotes: Int = 0)
 
-internal data class BoardSnapshot(val values: IntArray, val notes: IntArray, val prunedNotes: PrunedNotes?)
+internal data class BoardSnapshot(
+    val values: IntArray,
+    val notes: IntArray,
+    val prunedNotes: PrunedNotes?,
+    val action: String? = null,
+)
 internal data class EditHistory(val undo: List<BoardSnapshot> = emptyList(), val redo: List<BoardSnapshot> = emptyList())
+
+internal data class Checkpoint(
+    val position: Int,
+    val selected: Int,
+    val notesMode: Boolean,
+    val pickedDigit: Int,
+    val highlightedDigit: Int,
+    val markedErrors: Set<Int>,
+    val firstAction: String? = null,
+) {
+    val description get() = firstAction?.let { "Proceeded with $it" } ?: "No moves made yet"
+}
 
 internal enum class EntryOrder(val key: String, val label: String) {
     CELL_FIRST("cell_first", "Cell first"), DIGIT_FIRST("digit_first", "Digit first"),
@@ -24,7 +41,14 @@ internal class Game(
     history: EditHistory = EditHistory(),
     entryOrder: EntryOrder = EntryOrder.CELL_FIRST,
     pickedDigit: Int = 0,
+    checkpoints: List<Checkpoint> = emptyList(),
+    highlightedDigit: Int = 0,
+    markedErrors: Set<Int> = emptySet(),
 ) {
+    companion object {
+        const val MAX_CHECKPOINTS = 5
+    }
+
     var values = values
         private set
     var notes = notes
@@ -36,31 +60,34 @@ internal class Game(
         private set
     var pickedDigit = pickedDigit.takeIf { entryOrder == EntryOrder.DIGIT_FIRST && it in 1..9 } ?: 0
         private set
-    var highlightedDigit = 0
+    var highlightedDigit = highlightedDigit
         private set
     val matchingDigit get() = when {
         pickedDigit != 0 -> pickedDigit
         highlightedDigit != 0 -> highlightedDigit
-        else -> values[selected]
+        else -> values.getOrElse(selected) { 0 }
     }
     var finished = false
         private set
     var recordedWin = recordedWin
         private set
-    var markedErrors = emptySet<Int>()
+    var markedErrors = markedErrors
         private set
     private var startedAt: Long? = null
     private val undo = ArrayDeque(history.undo)
     private val redo = ArrayDeque(history.redo)
+    var checkpoints = checkpoints.toList()
+        private set
     val conflicts = BooleanArray(Sudoku.COUNT)
     val counts = IntArray(10)
     val canUndo get() = undo.isNotEmpty() && !paused && !finished
     val canRedo get() = redo.isNotEmpty() && !paused && !finished
+    val canSetCheckpoint get() = checkpoints.size < MAX_CHECKPOINTS && !paused && !finished
     val hasBlank get() = 0 in values
     val hasProgress get() = !finished && (!values.contentEquals(puzzle.givens) || notes.any { it != 0 })
 
     fun canContinue(now: Long) = !finished &&
-        (elapsed(now) > 10_000L || hasProgress || undo.isNotEmpty() || redo.isNotEmpty())
+        (elapsed(now) > 10_000L || hasProgress || undo.isNotEmpty() || redo.isNotEmpty() || checkpoints.isNotEmpty())
 
     fun remaining(digit: Int) = (Sudoku.SIZE - counts[digit]).coerceAtLeast(0)
 
@@ -73,7 +100,7 @@ internal class Game(
     }
 
     fun canEnter(digit: Int): Boolean {
-        if (paused || finished) return false
+        if (paused || finished || selected !in values.indices) return false
         if (puzzle.givens[selected] != 0) return true
         val hasRoom = counts[digit] < Sudoku.SIZE
         return if (notesMode) {
@@ -126,7 +153,8 @@ internal class Game(
             return false
         }
         if (notesMode) {
-            edit()
+            val verb = if (notes[cell] and Sudoku.bit(digit) == 0) "adding" else "removing"
+            edit("$verb candidate $digit in ${coordinate(cell)}")
             notes[cell] = notes[cell] xor Sudoku.bit(digit)
             highlightedDigit = digit
         } else {
@@ -139,7 +167,9 @@ internal class Game(
 
     fun erase(): Boolean {
         val cell = selected
-        if (paused || finished || puzzle.givens[cell] != 0 || (values[cell] == 0 && notes[cell] == 0)) return false
+        if (paused || finished || cell !in values.indices || puzzle.givens[cell] != 0 ||
+            (values[cell] == 0 && notes[cell] == 0)
+        ) return false
         replaceValue(cell, 0)
         updateCounts()
         return true
@@ -149,17 +179,23 @@ internal class Game(
         if (paused || finished) return false
         val next = IntArray(Sudoku.COUNT) { if (values[it] == 0) Sudoku.candidates(values, it) else 0 }
         if (next.contentEquals(notes)) return false
-        edit()
+        edit("auto-filling candidates")
         notes = next
         return true
     }
 
     private fun replaceValue(cell: Int, value: Int) {
+        val previousValue = values[cell]
         val previousPruning = prunedNotes?.takeIf { it.cell == cell }
-        val entryNotes = previousPruning?.entryNotes ?: if (values[cell] == 0) notes[cell] else 0
-        edit()
+        val entryNotes = previousPruning?.entryNotes ?: if (previousValue == 0) notes[cell] else 0
+        val coordinate = coordinate(cell)
+        edit(when {
+            value == 0 -> "erasing $coordinate"
+            previousValue == 0 -> "entering $value in $coordinate"
+            else -> "replacing $previousValue with $value in $coordinate"
+        })
         if (previousPruning != null) {
-            val previousDigit = Sudoku.bit(values[cell])
+            val previousDigit = Sudoku.bit(previousValue)
             for (peer in previousPruning.peers) notes[peer] = notes[peer] or previousDigit
         }
         values[cell] = value
@@ -171,6 +207,8 @@ internal class Game(
         for (peer in affected) notes[peer] = notes[peer] and digit.inv()
         if (affected.isNotEmpty() || entryNotes != 0) prunedNotes = PrunedNotes(cell, affected, entryNotes)
     }
+
+    private fun coordinate(cell: Int) = "R${cell / Sudoku.SIZE + 1}C${cell % Sudoku.SIZE + 1}"
 
     fun editHistory() = EditHistory(undo.toList(), redo.toList())
 
@@ -199,28 +237,71 @@ internal class Game(
         return crossedOff
     }
 
-    private fun snapshot() = BoardSnapshot(values.copyOf(), notes.copyOf(), prunedNotes)
+    fun createCheckpoint(): Boolean {
+        if (!canSetCheckpoint) return false
+        checkpoints = checkpoints + Checkpoint(undo.size, selected, notesMode, pickedDigit, highlightedDigit, markedErrors)
+        return true
+    }
 
-    private fun edit() {
-        undo.addLast(snapshot())
+    fun restoreCheckpoint(index: Int): Boolean {
+        if (paused || finished) return false
+        val checkpoint = checkpoints.getOrNull(index) ?: return false
+        while (undo.size > checkpoint.position) moveHistory(undo, redo)
+        while (undo.size < checkpoint.position) moveHistory(redo, undo)
+        checkpoints = checkpoints.take(index)
+        selected = checkpoint.selected
+        notesMode = checkpoint.notesMode
+        pickedDigit = if (entryOrder == EntryOrder.DIGIT_FIRST) checkpoint.pickedDigit else 0
+        highlightedDigit = checkpoint.highlightedDigit
+        markedErrors = checkpoint.markedErrors
+        updateCounts()
+        return true
+    }
+
+    private fun snapshot(action: String?) = BoardSnapshot(values.copyOf(), notes.copyOf(), prunedNotes, action)
+
+    private fun edit(action: String) {
+        val position = undo.size
+        if (checkpoints.isNotEmpty()) {
+            checkpoints = checkpoints.filter { it.position <= position }.map {
+                if (it.position == position) it.copy(firstAction = action) else it
+            }
+        }
+        undo.addLast(snapshot(action))
         redo.clear()
         markedErrors = emptySet()
         prunedNotes = null
     }
 
-    fun undo(): Boolean = restoreHistory(undo, redo, canUndo)
-    fun redo(): Boolean = restoreHistory(redo, undo, canRedo)
+    fun undo(): Boolean {
+        if (!canUndo) return false
+        moveHistory(undo, redo)
+        updateCounts()
+        return true
+    }
 
-    private fun restoreHistory(from: ArrayDeque<BoardSnapshot>, to: ArrayDeque<BoardSnapshot>, allowed: Boolean): Boolean {
-        if (!allowed) return false
-        to.addLast(snapshot())
+    fun redo(): Boolean {
+        if (!canRedo) return false
+        val position = undo.size
+        val action = moveHistory(redo, undo) ?: "redoing a saved move"
+        if (checkpoints.any { it.position == position && it.firstAction == null }) {
+            checkpoints = checkpoints.map {
+                if (it.position == position && it.firstAction == null) it.copy(firstAction = action) else it
+            }
+        }
+        updateCounts()
+        return true
+    }
+
+    private fun moveHistory(from: ArrayDeque<BoardSnapshot>, to: ArrayDeque<BoardSnapshot>): String? {
         val previous = from.removeLast()
+        // Carry the action with the transition in either direction.
+        to.addLast(snapshot(previous.action))
         values = previous.values
         notes = previous.notes
         prunedNotes = previous.prunedNotes
         markedErrors = emptySet()
-        updateCounts()
-        return true
+        return previous.action
     }
 
     fun mistakes(): List<Int> = values.indices.filter { values[it] != 0 && values[it] != puzzle.solution[it] }
@@ -257,6 +338,7 @@ internal class Game(
         markedErrors = emptySet()
         highlightedDigit = 0
         pickedDigit = 0
+        checkpoints = emptyList()
         return firstWin
     }
 
@@ -269,6 +351,7 @@ internal class Game(
         markedErrors = emptySet()
         undo.clear()
         redo.clear()
+        checkpoints = emptyList()
         select(values.indexOf(0))
         elapsedMs = 0
         startedAt = now

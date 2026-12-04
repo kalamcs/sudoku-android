@@ -6,7 +6,9 @@ package com.kalamcs.sudoku
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,7 +19,10 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -37,6 +42,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnLayout
+import androidx.core.widget.TextViewCompat
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,6 +78,9 @@ class SudokuActivity : AppCompatActivity() {
     private var board: BoardView? = null
     private var controls: GameControls? = null
     private var pageDialog: AlertDialog? = null
+    private var checkpointConfirmation: AlertDialog? = null
+    private var checkpointScroll: ScrollView? = null
+    private var checkpointToConfirm = -1
     private var pageMenu: ListPopupWindow? = null
     private var dialogPausesClock = false
     private var generationInProgress = false
@@ -101,8 +110,15 @@ class SudokuActivity : AppCompatActivity() {
 
     private data class HintNavigation(val scrollY: Int, val reasoning: HintReasoning? = null)
 
+    private data class CheckpointPanelState(val scrollY: Int, val confirming: Int)
+
+    private fun checkpointPanelState() = checkpointScroll?.let {
+        CheckpointPanelState(it.scrollY, checkpointToConfirm)
+    }
+
     private data class GameControls(
         val time: TextView,
+        val checkpoint: AppCompatButton,
         val undo: AppCompatButton,
         val redo: AppCompatButton,
         val notes: AppCompatButton,
@@ -167,7 +183,9 @@ class SudokuActivity : AppCompatActivity() {
                 ?: if (state?.getBoolean("feedbackFromGame") == true) Screen.GAME else Screen.SETTINGS
             aboutOrigin = Screen.entries.firstOrNull { it.name == state?.getString("aboutOrigin") } ?: Screen.SETTINGS
             when (state?.getString("screen")) {
-                Screen.GAME.name -> if (game != null) showGame() else renderHome()
+                Screen.GAME.name -> showGame(if (state.containsKey("checkpointScrollY")) {
+                    CheckpointPanelState(state.getInt("checkpointScrollY"), state.getInt("checkpointToConfirm", -1))
+                } else null)
                 Screen.GUIDE.name -> renderGuide()
                 Screen.SETTINGS.name -> renderSettings()
                 Screen.PALETTE.name -> renderPalette()
@@ -215,6 +233,10 @@ class SudokuActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         if (screen == Screen.GUIDE) rememberGuideScroll()
+        checkpointPanelState()?.let {
+            outState.putInt("checkpointScrollY", it.scrollY)
+            outState.putInt("checkpointToConfirm", it.confirming)
+        }
         outState.putString("screen", screen.name)
         outState.putString("guideOrigin", guideOrigin.name)
         outState.putString("guideTab", guideTab.name)
@@ -278,11 +300,12 @@ class SudokuActivity : AppCompatActivity() {
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        val checkpointPanel = checkpointPanelState()
         super.onConfigurationChanged(newConfig)
         cancelHint()
         when (screen) {
             Screen.HOME -> renderHome()
-            Screen.GAME -> showGame()
+            Screen.GAME -> showGame(checkpointPanel)
             Screen.GUIDE -> {
                 rememberGuideScroll()
                 renderGuide()
@@ -559,10 +582,10 @@ class SudokuActivity : AppCompatActivity() {
 
     private fun Game.awaitsCompletion() = !finished && !hasBlank && mistakes().isEmpty()
 
-    private fun showGame() {
+    private fun showGame(checkpointPanel: CheckpointPanelState? = null) {
         val active = game ?: return renderHome()
         if (legacyImportNeedsRetry) {
-            confirmPlayingWithoutLegacyImport(::showGame)
+            confirmPlayingWithoutLegacyImport { showGame(checkpointPanel) }
             return
         }
         active.paused = false
@@ -573,6 +596,9 @@ class SudokuActivity : AppCompatActivity() {
             updateGame()
         } else if (foreground) {
             resumeScreen()
+        }
+        if (checkpointPanel != null && !active.finished && active.checkpoints.isNotEmpty()) {
+            showCheckpoints(active, checkpointPanel)
         }
     }
 
@@ -625,6 +651,8 @@ class SudokuActivity : AppCompatActivity() {
         val difficultyLabel = active.puzzle.difficulty.label
         val difficulty = ui.text("Difficulty: $difficultyLabel", 13).apply {
             gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             contentDescription = "Difficulty $difficultyLabel"
             text = SpannableString(text).apply {
                 setSpan(ForegroundColorSpan(ui.palette.accentInk), length - difficultyLabel.length,
@@ -633,16 +661,48 @@ class SudokuActivity : AppCompatActivity() {
         }
         val time = ui.text(formatGameTime(active.elapsed(now()) / 1000), 16, bold = true).apply {
             fontFeatureSettings = "'tnum'"
+            maxLines = 1
             setCompoundDrawablesRelative(ui.icon(R.drawable.ic_clock, 17), null, null, null)
-            compoundDrawablePadding = ui.dp(7)
+            compoundDrawablePadding = ui.dp(4)
             compoundDrawableTintList = ColorStateList.valueOf(ui.palette.ink)
+            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this, 10, 16, 1, TypedValue.COMPLEX_UNIT_SP)
         }
         val timer = ui.row().apply {
             gravity = Gravity.CENTER
             addView(time)
         }
+        val checkpoint = ui.button("Set") {
+            if (active.checkpoints.isEmpty()) createCheckpoint(active) else showCheckpoints(active)
+        }.apply {
+            minHeight = 0
+            minimumHeight = 0
+            minimumWidth = ui.dp(48)
+            textSize = 12f
+            maxLines = 1
+            compoundDrawablePadding = ui.dp(3)
+            setTextColor(ui.palette.accentInk)
+            TextViewCompat.setCompoundDrawableTintList(this, ColorStateList.valueOf(ui.palette.accentInk))
+            background = ui.dashboardPress(InsetDrawable(
+                ui.shape(ui.palette.surface, 8, ui.palette.accentInk), 0, ui.dp(1), 0, ui.dp(1),
+            ))
+            setPadding(ui.dp(6), 0, ui.dp(6), 0)
+        }
         ui.equal(status, difficulty)
-        addDivider(status, 17, ui.palette.border)
+        status.addView(checkpoint, LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+        fun updateCheckpointTouchTarget() {
+            val content = status.parent as? View ?: return
+            val bottom = status.bottom
+            // Extend toward the header so the target never overlaps the board.
+            val bounds = Rect(
+                status.left + checkpoint.left,
+                minOf(status.top, bottom - ui.dp(48)).coerceAtLeast(0),
+                status.left + checkpoint.right,
+                bottom,
+            )
+            content.touchDelegate = TouchDelegate(bounds, checkpoint)
+        }
+        status.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateCheckpointTouchTarget() }
+        checkpoint.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateCheckpointTouchTarget() }
         ui.equal(status, timer)
 
         val toolbar = ui.row()
@@ -676,14 +736,187 @@ class SudokuActivity : AppCompatActivity() {
                 listOf(autoNotes, check, restart), appearance.keypadLayout),
                 FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
-        controls = GameControls(time, undo, redo, notes, erase, pause, hint, autoNotes, restart, digits)
+        controls = GameControls(time, checkpoint, undo, redo, notes, erase, pause, hint, autoNotes, restart, digits)
         displayedSecond = -1L
         mountPage(root)
         updateGame()
     }
 
-    private fun addDivider(row: LinearLayout, height: Int, color: Int) {
-        row.addView(View(this).apply { setBackgroundColor(color) }, LinearLayout.LayoutParams(ui.dp(1), ui.dp(height)))
+    private fun createCheckpoint(active: Game) {
+        if (game !== active || active.paused || active.finished) return
+        if (!active.createCheckpoint()) return
+        dismissPageDialog()
+        saveGame()
+        updateGame()
+    }
+
+    private fun showCheckpoints(active: Game, saved: CheckpointPanelState? = null) {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val palette = ui.palette
+        val panel = ui.column().apply {
+            setPadding(ui.dp(16), ui.dp(if (landscape) 8 else 2), ui.dp(16), ui.dp(16))
+            background = ui.dashboardSurface(20, .025f).apply {
+                if (!landscape) {
+                    val radius = ui.dp(20).toFloat()
+                    cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+                }
+            }
+        }
+        if (!landscape) {
+            val handle = FrameLayout(this).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                addView(View(context).apply { background = ui.shape(palette.border, 2) },
+                    FrameLayout.LayoutParams(ui.dp(34), ui.dp(4), Gravity.CENTER))
+                var startY = 0f
+                setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> startY = event.rawY
+                        MotionEvent.ACTION_MOVE -> panel.translationY = (event.rawY - startY).coerceAtLeast(0f)
+                        MotionEvent.ACTION_UP -> {
+                            if (event.rawY - startY >= ui.dp(48)) dismissPageDialog() else panel.translationY = 0f
+                        }
+                        MotionEvent.ACTION_CANCEL -> panel.translationY = 0f
+                    }
+                    true
+                }
+            }
+            panel.addView(handle, LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(20)))
+        }
+        val header = ui.row()
+        ui.equal(header, ui.heading("Checkpoints", 20))
+        header.addView(ui.text("${active.checkpoints.size} of ${Game.MAX_CHECKPOINTS}", 14, palette.muted))
+        header.addView(ui.iconButton("Close checkpoints", R.drawable.ic_checkpoint_close,
+            quiet = true, onClick = ::dismissPageDialog).apply {
+            background = ui.menuSelector()
+        }, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)).apply { marginStart = ui.dp(4) })
+        ui.add(panel, header)
+
+        val entries = ui.column()
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val heightLimit = (resources.displayMetrics.heightPixels * if (landscape) .52f else .59f).toInt()
+                val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) heightLimit
+                    else minOf(heightLimit, MeasureSpec.getSize(heightMeasureSpec))
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+            }
+        }.apply { addView(entries, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        fun divider(container: LinearLayout) {
+            container.addView(View(this).apply { setBackgroundColor(palette.border) },
+                LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(1)))
+        }
+        divider(panel)
+        for (index in active.checkpoints.indices.reversed()) {
+            val row = ui.row().apply { setPadding(0, ui.dp(6), 0, ui.dp(6)) }
+            row.addView(ImageView(this).apply {
+                setImageResource(if (index == active.checkpoints.lastIndex) R.drawable.ic_bookmark_filled
+                    else R.drawable.ic_bookmark)
+                imageTintList = ColorStateList.valueOf(palette.accentInk)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)))
+            val name = "Checkpoint ${index + 1}"
+            val details = ui.column()
+            ui.add(details, ui.text(name, 16, bold = true))
+            ui.add(details, ui.text(active.checkpoints[index].description, 14, palette.muted), 2)
+            row.addView(details, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                marginStart = ui.dp(10)
+                marginEnd = ui.dp(8)
+            })
+            row.addView(ui.button("Restore") { confirmCheckpointRestore(active, index) }.apply {
+                contentDescription = "Restore $name"
+                textSize = 13f
+                setTextColor(palette.accentInk)
+                background = ui.dashboardPress(InsetDrawable(ui.shape(palette.surface, 8, palette.accentInk),
+                    0, ui.dp(6), 0, ui.dp(6)))
+                setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(6))
+            })
+            ui.add(entries, row)
+            if (index > 0) divider(entries)
+        }
+        panel.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f))
+        divider(panel)
+        val footer = if (active.checkpoints.size == Game.MAX_CHECKPOINTS) {
+            ui.text("A maximum of ${Game.MAX_CHECKPOINTS} checkpoints is supported.", 14, palette.accentInk).apply {
+                gravity = Gravity.CENTER
+                background = ui.shape(palette.selectedCell, 10)
+                setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
+            }
+        } else {
+            ui.button("Set another checkpoint") { createCheckpoint(active) }.apply {
+                val plus = checkNotNull(ui.icon(R.drawable.ic_checkpoint_add, 18))
+                setCompoundDrawablesRelative(plus, null, null, null)
+                TextViewCompat.setCompoundDrawableTintList(this, ColorStateList.valueOf(palette.accentInk))
+                compoundDrawablePadding = ui.dp(8)
+                letterSpacing = 0f
+                setTextColor(palette.accentInk)
+                background = ui.dashboardPress(ui.shape(palette.selectedCell, 10, palette.accentInk))
+                addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+                    val labelWidth = paint.measureText(text.toString()).toInt() + 1
+                    val padding = ((right - left - plus.bounds.width() - compoundDrawablePadding - labelWidth) / 2)
+                        .coerceAtLeast(ui.dp(10))
+                    if (paddingLeft != padding) setPadding(padding, ui.dp(6), padding, ui.dp(6))
+                }
+            }
+        }
+        ui.add(panel, footer, 12)
+        val dialog = AlertDialog.Builder(this).setView(panel).showThemed()
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+            setGravity(if (landscape) Gravity.CENTER else Gravity.BOTTOM)
+            val width = if (landscape) minOf(resources.displayMetrics.widthPixels - ui.dp(32), ui.dp(480)) else MATCH_PARENT
+            setLayout(width, WRAP_CONTENT)
+        }
+        checkpointScroll = scroll
+        if (saved != null) {
+            scroll.doOnLayout { scroll.scrollTo(0, saved.scrollY) }
+            if (saved.confirming in 0 until active.checkpoints.lastIndex) confirmCheckpointRestore(active, saved.confirming)
+        }
+    }
+
+    private fun confirmCheckpointRestore(active: Game, index: Int) {
+        if (index == active.checkpoints.lastIndex) {
+            restoreCheckpoint(active, index)
+            return
+        }
+        val numbers = (index + 1..active.checkpoints.size).toList()
+        val removed = if (numbers.size == 2) numbers.joinToString(" and ")
+            else "${numbers.dropLast(1).joinToString(", ")}, and ${numbers.last()}"
+        val name = "Checkpoint ${index + 1}"
+        // Leave the sheet in place if the player cancels.
+        val confirmation = AlertDialog.Builder(this)
+            .setTitle("Restore $name?")
+            .setMessage("This will restore the puzzle to $name and remove Checkpoints $removed.\n\n" +
+                "You can still redo subsequent moves until you make a new gameplay edit.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Restore") { _, _ -> restoreCheckpoint(active, index) }
+            .show()
+        checkpointConfirmation = confirmation
+        checkpointToConfirm = index
+        confirmation.setOnDismissListener {
+            if (checkpointConfirmation === confirmation) {
+                checkpointConfirmation = null
+                checkpointToConfirm = -1
+            }
+        }
+        ui.tintDialog(confirmation)
+        val palette = ui.palette
+        confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).apply {
+            background = ui.dashboardPress(ui.shape(palette.surface, 8, palette.border))
+        }
+        confirmation.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+            setTextColor(palette.onAccent)
+            background = ui.dashboardPress(ui.shape(palette.accent, 8))
+        }
+    }
+
+    private fun restoreCheckpoint(active: Game, index: Int) {
+        if (game !== active || !active.restoreCheckpoint(index)) return
+        dismissPageDialog()
+        cancelHint()
+        hintProgress = null
+        if (active.selected in active.values.indices) board?.reveal(active.selected)
+        if (active.awaitsCompletion()) checkCompleted(active) else saveGame()
+        updateGame()
     }
 
     private fun updateClock(active: Game) {
@@ -699,6 +932,19 @@ class SudokuActivity : AppCompatActivity() {
         board?.render(active, active.paused)
         val playable = !active.paused && !active.finished
         updateClock(active)
+        val checkpointCount = active.checkpoints.size
+        val label = if (checkpointCount == 0) "Set" else "CP $checkpointCount"
+        with(buttons.checkpoint) {
+            if (text.toString() != label || contentDescription == null) {
+                text = label
+                contentDescription = if (checkpointCount == 0) "Set checkpoint"
+                    else "Checkpoint $checkpointCount, manage checkpoints"
+                val bookmark = if (checkpointCount == 0) R.drawable.ic_bookmark_plus else R.drawable.ic_bookmark
+                val chevron = if (checkpointCount == 0) null else ui.icon(R.drawable.ic_checkpoint_chevron, 10)
+                setCompoundDrawablesRelative(ui.icon(bookmark, 14), null, chevron, null)
+            }
+            isEnabled = playable
+        }
         buttons.undo.isEnabled = active.canUndo
         buttons.redo.isEnabled = active.canRedo
         if (buttons.notes.isSelected != active.notesMode) {
@@ -707,7 +953,8 @@ class SudokuActivity : AppCompatActivity() {
             ui.styleGameAction(buttons.notes, selected = active.notesMode)
         }
         buttons.notes.isEnabled = playable
-        buttons.erase.isEnabled = playable && active.puzzle.givens[active.selected] == 0 &&
+        buttons.erase.isEnabled = playable && active.selected in active.values.indices &&
+            active.puzzle.givens[active.selected] == 0 &&
             (active.values[active.selected] != 0 || active.notes[active.selected] != 0)
         buttons.pause.isEnabled = playable
         buttons.hint.isEnabled = playable && !hintPending
@@ -829,8 +1076,21 @@ class SudokuActivity : AppCompatActivity() {
 
     private fun checkErrors() {
         val mistakes = game?.mistakes()?.size ?: return
-        if (mistakes == 0) message("Check for errors", "There are no incorrect entries so far.")
-        else showMistakes(mistakes)
+        if (mistakes == 0) {
+            val result = message("Check for errors", "There are no incorrect entries so far.")
+            result.findViewById<TextView>(android.R.id.message)?.styleProgressResult(R.drawable.ic_check, ui.palette.successInk)
+        } else {
+            val result = showMistakes(mistakes)
+            result.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)
+                ?.styleProgressResult(R.drawable.ic_checkpoint_close, ui.palette.error)
+        }
+    }
+
+    private fun TextView.styleProgressResult(icon: Int, color: Int) {
+        setTextColor(color)
+        val indicator = ui.icon(icon, 16)?.apply { setTint(color) }
+        setCompoundDrawablesRelative(indicator, null, null, null)
+        compoundDrawablePadding = ui.dp(6)
     }
 
     private fun resetBoard() {
@@ -1050,9 +1310,9 @@ class SudokuActivity : AppCompatActivity() {
         }
     }
 
-    private fun showMistakes(count: Int) {
+    private fun showMistakes(count: Int): AlertDialog {
         val noun = if (count == 1) "entry" else "entries"
-        AlertDialog.Builder(this)
+        return AlertDialog.Builder(this)
             .setTitle("$count incorrect $noun")
             .setMessage("Highlight the incorrect numbers on the board?")
             .setPositiveButton("Highlight") { _, _ -> game?.markMistakes(); updateGame() }
@@ -1259,9 +1519,8 @@ class SudokuActivity : AppCompatActivity() {
         if (sent) FeedbackModel.finish()
     }
 
-    private fun message(title: String, content: String) {
+    private fun message(title: String, content: String) =
         AlertDialog.Builder(this).setTitle(title).setMessage(content).setPositiveButton("Close", null).showThemed()
-    }
 
     private fun cancelDetailTasks() {
         detailTasks.forEach { it.cancel(true) }
@@ -1269,6 +1528,10 @@ class SudokuActivity : AppCompatActivity() {
     }
 
     private fun dismissPageDialog() {
+        checkpointScroll = null
+        checkpointToConfirm = -1
+        checkpointConfirmation?.dismiss()
+        checkpointConfirmation = null
         val dialog = pageDialog ?: return
         pageDialog = null
         dialogPausesClock = false
@@ -1294,6 +1557,7 @@ class SudokuActivity : AppCompatActivity() {
         if (resumeClock && foreground && screen == Screen.GAME) resumeScreen()
         dialog.setOnDismissListener {
             if (pageDialog !== dialog) return@setOnDismissListener
+            checkpointScroll = null
             val resumeClock = dialogPausesClock
             pageDialog = null
             dialogPausesClock = false
