@@ -39,6 +39,9 @@ internal object SaveFormat {
                         .put("undo", encodeHistory(history.undo))
                         .put("redo", encodeHistory(history.redo)))
                 }
+                if (game.checkpoints.isNotEmpty()) put("checkpoints", encodeCheckpoints(game.checkpoints))
+                if (game.highlightedDigit != 0) put("highlightedDigit", game.highlightedDigit)
+                if (game.markedErrors.isNotEmpty()) put("markedErrors", JSONArray(game.markedErrors))
             }
         }
         .toString()
@@ -55,13 +58,21 @@ internal object SaveFormat {
             val board = readBoard(data, givens) ?: return null
             val maxElapsed = Long.MAX_VALUE / 2
             val elapsed = data.optLong("ms", data.optLong("e").coerceIn(0, maxElapsed / 1000) * 1000).coerceIn(0, maxElapsed)
-            val cell = data.optInt("cell", board.values.indexOf(0)).coerceIn(0, Sudoku.COUNT - 1)
+            val cell = data.optInt("cell", board.values.indexOf(0).coerceAtLeast(0)).coerceIn(-1, Sudoku.COUNT - 1)
             val history = data.optJSONObject("history")
+            val undo = readHistory(history?.opt("undo"), givens)
+            val redo = readHistory(history?.opt("redo"), givens)
+            val checkpoints = if ((!data.has("history") || history != null) && undo != null && redo != null) {
+                readCheckpoints(data.optJSONArray("checkpoints"), undo.size + redo.size)
+            } else emptyList()
             Game(Puzzle(difficulty, givens, solution), board.values, board.notes, elapsed, data.optInt("z") == 1, cell, board.prunedNotes,
                 recordedWin = data.optBoolean("recordedWin"),
-                history = EditHistory(readHistory(history?.optJSONArray("undo"), givens), readHistory(history?.optJSONArray("redo"), givens)),
+                history = EditHistory(undo.orEmpty(), redo.orEmpty()),
                 entryOrder = if (data.optBoolean("digitFirst")) EntryOrder.DIGIT_FIRST else EntryOrder.CELL_FIRST,
                 pickedDigit = data.optInt("pickedDigit"),
+                checkpoints = checkpoints,
+                highlightedDigit = data.optInt("highlightedDigit").coerceIn(0, 9),
+                markedErrors = readMarkedErrors(data),
             ).apply {
                 notesMode = data.optBoolean("pencil")
             }
@@ -76,15 +87,58 @@ internal object SaveFormat {
             })
 
     private fun encodeHistory(stack: List<BoardSnapshot>) = JSONArray().apply {
-        for (board in stack) put(JSONObject().putBoard(board.values, board.notes, board.prunedNotes))
+        for (board in stack) {
+            put(JSONObject().putBoard(board.values, board.notes, board.prunedNotes).put("action", board.action))
+        }
     }
 
-    private fun readHistory(stack: JSONArray?, givens: IntArray): List<BoardSnapshot> {
+    private fun readHistory(stack: Any?, givens: IntArray): List<BoardSnapshot>? {
         if (stack == null) return emptyList()
+        if (stack !is JSONArray) return null
         return List(stack.length()) { index ->
-            val entry = stack.optJSONObject(index) ?: return emptyList()
-            readBoard(entry, givens) ?: return emptyList()
+            val entry = stack.optJSONObject(index) ?: return null
+            val board = readBoard(entry, givens) ?: return null
+            board.copy(action = entry.opt("action") as? String)
         }
+    }
+
+    private fun encodeCheckpoints(checkpoints: List<Checkpoint>) = JSONArray().apply {
+        for (checkpoint in checkpoints) {
+            put(JSONObject()
+                .put("position", checkpoint.position)
+                .put("cell", checkpoint.selected)
+                .put("pencil", checkpoint.notesMode)
+                .put("pickedDigit", checkpoint.pickedDigit)
+                .put("highlightedDigit", checkpoint.highlightedDigit)
+                .put("markedErrors", JSONArray(checkpoint.markedErrors))
+                .put("firstAction", checkpoint.firstAction))
+        }
+    }
+
+    private fun readCheckpoints(data: JSONArray?, lastPosition: Int): List<Checkpoint> {
+        if (data == null || data.length() > Game.MAX_CHECKPOINTS) return emptyList()
+        return List(data.length()) { index ->
+            val checkpoint = data.optJSONObject(index) ?: return emptyList()
+            val position = (checkpoint.opt("position") as? Int)?.takeIf { it in 0..lastPosition } ?: return emptyList()
+            val cell = (checkpoint.opt("cell") as? Int)?.takeIf { it in -1 until Sudoku.COUNT } ?: return emptyList()
+            val markedErrors = checkpoint.optJSONArray("markedErrors") ?: JSONArray()
+            Checkpoint(
+                position = position,
+                selected = cell,
+                notesMode = checkpoint.optBoolean("pencil"),
+                pickedDigit = checkpoint.optInt("pickedDigit").coerceIn(0, 9),
+                highlightedDigit = checkpoint.optInt("highlightedDigit").coerceIn(0, 9),
+                markedErrors = List(markedErrors.length()) { markedErrors.optInt(it, -1) }
+                    .filterTo(mutableSetOf()) { it in 0 until Sudoku.COUNT },
+                firstAction = checkpoint.opt("firstAction") as? String,
+            )
+        }
+    }
+
+    private fun readMarkedErrors(data: JSONObject): Set<Int> {
+        val cells = data.optJSONArray("markedErrors") ?: return emptySet()
+        return (0 until cells.length()).map { cells.optInt(it, -1) }
+            .filterTo(mutableSetOf()) { it in 0 until Sudoku.COUNT }
     }
 
     private fun readBoard(data: JSONObject, givens: IntArray): BoardSnapshot? {

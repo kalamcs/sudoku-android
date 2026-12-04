@@ -521,6 +521,7 @@ class GameTest {
         assertEquals(0, restored.pickedDigit)
         assertTrue(restored.editHistory().undo.isEmpty())
         assertTrue(restored.editHistory().redo.isEmpty())
+        assertTrue(restored.checkpoints.isEmpty())
         assertEquals(95_000L, restored.elapsed(1234))
         assertTrue(restored.paused)
         restored.select(40)

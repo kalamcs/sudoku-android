@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.InputDevice
@@ -128,7 +129,79 @@ class NativeGameTest {
         }
     }
 
+    @Test fun checkpointPanelCancelsOrRestoresAnOlderCheckpointAndKeepsRedo() {
+        installFixture()
+        ActivityScenario.launch(SudokuActivity::class.java).use { scenario ->
+            onView(withText("Continue Puzzle")).perform(click())
+            onView(withContentDescription("Set checkpoint")).perform(click())
+            onView(withText("3")).perform(scrollTo(), click())
+            onView(withContentDescription("Checkpoint 1, manage checkpoints")).perform(click())
+            onView(withText("Proceeded with entering 3 in R1C2")).check(matches(isDisplayed()))
+            onView(withText("Set another checkpoint")).perform(click())
+            onView(withText("Erase")).perform(click())
+
+            scenario.recreate()
+            onView(withContentDescription("Checkpoint 2, manage checkpoints")).perform(click())
+            onView(withContentDescription("Restore Checkpoint 1")).perform(scrollTo(), click())
+            scenario.recreate()
+            onView(withText("Restore Checkpoint 1?")).check(matches(isDisplayed()))
+            onView(withText("Cancel")).perform(click())
+            onView(withText("2 of 5")).check(matches(isDisplayed()))
+            onView(withContentDescription("Restore Checkpoint 1")).perform(scrollTo(), click())
+            onView(allOf(withText("Restore"), withId(android.R.id.button1))).perform(click())
+
+            assertCellDescription(1, "Row 1, column 2, empty", selected = true)
+            onView(withContentDescription("Set checkpoint")).check(matches(isDisplayed()))
+            onView(withText("Redo")).perform(click())
+            assertCellDescription(1, "Row 1, column 2, 3", selected = true)
+            onView(withText("Redo")).perform(click())
+            assertCellDescription(1, "Row 1, column 2, empty", selected = true)
+        }
+    }
+
+    @Test fun reachingCheckpointLimitKeepsTheDarkThemePanelOpen() {
+        appearanceStore.save(appearanceStore.load().copy(mode = AppearanceMode.DARK))
+        installFixture {
+            repeat(Game.MAX_CHECKPOINTS) { _ -> assertTrue(it.createCheckpoint()) }
+        }
+        ActivityScenario.launch(SudokuActivity::class.java).use { scenario ->
+            onView(withText("Continue Puzzle")).perform(click())
+            onView(withContentDescription("Checkpoint 5, manage checkpoints")).check { view, failure ->
+                if (failure != null) throw failure
+                val ink = appearanceStore.load().theme.palette(dark = true).accentInk
+                assertEquals(ink, (view as TextView).currentTextColor)
+            }.perform(click())
+            onView(withText("5 of 5")).check(matches(isDisplayed()))
+            val limitMessage = withText("A maximum of 5 checkpoints is supported.")
+            onView(limitMessage).check(matches(isDisplayed()))
+            onView(withText("Set another checkpoint")).check(doesNotExist())
+            for ((request, expected) in listOf(
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE to Configuration.ORIENTATION_LANDSCAPE,
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT to Configuration.ORIENTATION_PORTRAIT,
+            )) {
+                scenario.onActivity { it.requestedOrientation = request }
+                val deadline = SystemClock.uptimeMillis() + 15_000
+                var rotated = false
+                do {
+                    scenario.onActivity { rotated = it.resources.configuration.orientation == expected }
+                    if (!rotated) SystemClock.sleep(100)
+                } while (!rotated && SystemClock.uptimeMillis() < deadline)
+                assertTrue("The game did not rotate to $expected", rotated)
+                onView(withText("5 of 5")).check(matches(isDisplayed()))
+                onView(limitMessage).check(matches(isDisplayed()))
+            }
+            onView(withContentDescription("Restore Checkpoint 5")).perform(scrollTo(), click())
+            onView(withContentDescription("Checkpoint 4, manage checkpoints")).perform(click())
+            onView(withText("4 of 5")).check(matches(isDisplayed()))
+            onView(withContentDescription("Restore Checkpoint 5")).check(doesNotExist())
+            onView(limitMessage).check(doesNotExist())
+            onView(withText("Set another checkpoint")).check(matches(isDisplayed()))
+        }
+    }
+
     @Test fun checkingErrorsKeepsTimeAndOnlyHighlightsWithPermission() {
+        appearanceStore.save(appearanceStore.load().copy(mode = AppearanceMode.LIGHT))
+        val palette = appearanceStore.load().theme.palette(dark = false)
         installFixture()
         ActivityScenario.launch(SudokuActivity::class.java).use { scenario ->
             onView(withText("Continue Puzzle")).perform(click())
@@ -141,7 +214,12 @@ class NativeGameTest {
 
             pressBack()
             onView(withText("Check\nProgress")).perform(scrollTo(), click())
-            onView(withText("1 incorrect entry")).check(matches(isDisplayed()))
+            onView(withText("1 incorrect entry")).check(matches(isDisplayed())).check { view, failure ->
+                if (failure != null) throw failure
+                val result = view as TextView
+                assertEquals(palette.error, result.currentTextColor)
+                assertTrue(result.compoundDrawablesRelative[0] != null)
+            }
             val checking = displayedTime(scenario)
             SystemClock.sleep(1_500)
             assertTrue(displayedTime(scenario) != checking)
@@ -154,7 +232,12 @@ class NativeGameTest {
 
             onView(withText("Erase")).perform(scrollTo(), click())
             onView(withText("Check\nProgress")).perform(scrollTo(), click())
-            onView(withText("There are no incorrect entries so far.")).check(matches(isDisplayed()))
+            onView(withText("There are no incorrect entries so far.")).check(matches(isDisplayed())).check { view, failure ->
+                if (failure != null) throw failure
+                val result = view as TextView
+                assertEquals(palette.successInk, result.currentTextColor)
+                assertTrue(result.compoundDrawablesRelative[0] != null)
+            }
             onView(withText("Highlight")).check(doesNotExist())
         }
     }
@@ -574,6 +657,12 @@ class NativeGameTest {
                 val contents = TreeIterables.depthFirstViewTraversal(layout).toList()
                 val board = contents.filterIsInstance<BoardView>().single()
                 val text = contents.filterIsInstance<TextView>()
+                val checkpoint = text.single { it.contentDescription == "Set checkpoint" }
+                val strip = checkpoint.parent as ViewGroup
+                assertEquals(3, strip.childCount)
+                val difficulty = text.single { it.contentDescription == "Difficulty Extreme" }
+                val timer = text.single { it.text.toString().matches(Regex("[0-9]{2,}:[0-9]{2}:[0-9]{2}")) }
+                assertTrue(difficulty.parent === strip && (timer.parent as View).parent === strip)
                 val toolbar = text.single { it.text == "Undo" }.parent as ViewGroup
                 assertEquals(listOf("Undo", "Erase", "Notes: Off", "Hint", "Redo"),
                     (0 until toolbar.childCount).map { (toolbar.getChildAt(it) as TextView).text.toString() })
@@ -596,6 +685,18 @@ class NativeGameTest {
                     measureViewport(layout, width, height)
                     val viewport = "${widthDp}×$heightDp"
                     val contentHeight = layout.getChildAt(0).height
+                    assertTrue("$viewport checkpoint must fit between difficulty and timer",
+                        difficulty.right <= checkpoint.left && checkpoint.right <= (timer.parent as View).left)
+                    assertTrue("$viewport checkpoint must be centered in the status strip",
+                        kotlin.math.abs(checkpoint.left + checkpoint.right - strip.width) <= 1)
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val checkpointTarget = checkNotNull((strip.parent as View).touchDelegate)
+                            .touchDelegateInfo.getRegionAt(0).bounds
+                        assertTrue("$viewport checkpoint target", checkpointTarget.width() >= dp(48) &&
+                            checkpointTarget.height() >= dp(48))
+                        assertTrue("$viewport checkpoint target must stay above the board", checkpointTarget.bottom <= board.top ||
+                            layout.sideBySide)
+                    }
                     assertEquals(board.width, board.height)
                     if (!landscape || widthDp > 640) {
                         assertFalse("$viewport requires scrolling (content $contentHeight, viewport $height)",

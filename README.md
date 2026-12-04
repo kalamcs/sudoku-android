@@ -40,6 +40,12 @@ through 9 exactly once. The starting clues stay fixed.
   If you correct or erase your latest entry before another board edit, the pencil
   marks it removed are restored. Undo and redo track entries and notes, including
   when you close the app and continue the saved puzzle later.
+- Tap **Set** above the board before trying an uncertain move. Tap **CP 1**
+  or the current checkpoint number to view saved checkpoints and the first move
+  tried after each one. Use **Set another checkpoint** to save up to five.
+  **Restore** brings back the saved board and notes while the timer keeps
+  running. Restoring removes that checkpoint and any newer checkpoints. Use
+  **Redo** to replay the moves, or make a new edit to try a different path.
 - **Hint** counts incorrect entries first and offers to highlight them. On a
   correct board, it works through the techniques in How to Play. A hint can
   explain a placement or show which visible pencil marks to cross off.
